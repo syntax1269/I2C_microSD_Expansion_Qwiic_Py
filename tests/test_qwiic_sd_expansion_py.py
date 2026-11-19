@@ -62,6 +62,19 @@ class TestQwiicContract(unittest.TestCase):
         self.assertTrue(microSDexp.begin())
         self.assertEqual(microSDexp.address, 0x6B)
 
+    def test_sticky_error(self):
+        dev, bus = make_device()
+        self.assertTrue(dev.begin())
+        self.assertEqual(dev.sticky_error, qwiic_sd_expansion_py.MicroSDExpError.OK)
+        self.assertFalse(dev.bitbang_set_mode(7))
+        self.assertEqual(dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.INVALID)
+        self.assertTrue(dev.version())       # later successful call
+        self.assertEqual(dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.OK)
+        self.assertEqual(dev.sticky_error, qwiic_sd_expansion_py.MicroSDExpError.INVALID)
+        dev.clear_error()
+        self.assertEqual(dev.sticky_error, qwiic_sd_expansion_py.MicroSDExpError.OK)
+        self.assertEqual(dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.OK)
+
     def test_no_module(self):
         bus = mock_qwiic.MockI2CDriver(microSDexp=mock_qwiic.MockMicroSDExp(address=0x50))
         microSDexp = QwiicSDExpansion(i2c_driver=bus)

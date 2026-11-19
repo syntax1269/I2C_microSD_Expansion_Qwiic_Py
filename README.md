@@ -188,7 +188,15 @@ driver; when omitted, `qwiic_i2c.getI2CDriver()` is used.
 | `set_flow_poll_ms(ms)` / `flow_poll_ms()` | STATUS re-check pause after a write NACK (default 2 ms) |
 | `set_read_chunk_bytes(n)` / `read_chunk_bytes()` | Bytes per READ drain (default 256, clamp 1..256) |
 | `set_write_chunk_bytes(n)` / `write_chunk_bytes()` | Payload bytes per WRITE (default 32, 128 on CircuitPython, clamp 1..128) |
-| `last_error` | Normalized `MicroSDExpError` of the last operation |
+| `last_error` | Result of the most recent call |
+| `sticky_error` | First failure since `clear_error()` |
+| `clear_error()` | Reset `last_error` and `sticky_error` to `OK` |
+`last_error` is the result of the *most recent* call and may be overwritten by
+internal calls (for example, a `list_dir()` drain). Use `sticky_error` for the
+first failure since `clear_error()` when you need an error that internal traffic
+cannot hide. `version()` returns `""` with `INVALID` when the banner cannot be
+parsed in the available data.
+
 | `file_open` | `True` while a file is open |
 | `read_status()` | The raw 12-byte `StatusFrame` (rev, state, opDone, error, rxFree, txAvail, result) |
 | `version()` | Module firmware string, e.g. `"18.8.22"` (parsed from the v18.8.0+ banner or the legacy short answer) |
