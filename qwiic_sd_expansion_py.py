@@ -68,7 +68,7 @@ import time
 import qwiic_i2c
 
 # Host-library version (kept in sync with setup.py and the other ports).
-__version__ = "1.0.6"
+__version__ = "1.0.7"
 
 # ---- Non-blocking API types ----------------------------------------------
 ASYNC_IOERR = -2   # STATUS read failed
@@ -719,6 +719,11 @@ class QwiicSDExpansion(object):
         return self._last_error
 
     @property
+    def last_ok(self):
+        """True when the most recent call completed without error."""
+        return self._last_error == MicroSDExpError.OK
+
+    @property
     def sticky_error(self):
         """First error since clear_error(); OK if no failure was recorded."""
         return self.__dict__.get("_sticky_error", MicroSDExpError.OK)
@@ -1083,41 +1088,38 @@ class QwiicSDExpansion(object):
             return False
         return self._legacy_op(MICROSDEXP_CMD_REMOVE_FILE, path)[0] == 0
 
-    def exists(self, path):
-        """
-        :param path: File or directory path on the card
-        :type path: str
-        :return: `True` if the path exists
-        :rtype: bool
-        """
+    def exists_checked(self, path):
+        """Return (ok, exists). ``ok`` is False on I2C/card/path error."""
         if not self.valid_path(path):
-            return False
+            return (False, False)
         err, res = self._legacy_op(MICROSDEXP_CMD_FILE_EXISTS, path, want_result=True)
-        return err == 0 and res == 1
+        return (err == 0, err == 0 and res == 1)
+
+    def exists(self, path):
+        """True if the path exists. On error returns False — check last_ok."""
+        return self.exists_checked(path)[1]
+
+    def file_size_checked(self, path):
+        """Return (ok, size_bytes). ``ok`` distinguishes 0 bytes from an error."""
+        if not self.valid_path(path):
+            return (False, 0)
+        err, res = self._legacy_op(MICROSDEXP_CMD_FILE_SIZE, path, want_result=True)
+        return (err == 0, res if err == 0 else 0)
 
     def file_size(self, path):
-        """
-        :param path: File path on the card
-        :type path: str
-        :return: The file size in bytes, 0 if not found
-        :rtype: int
-        """
+        """Size in bytes, 0 if not found or on error — check last_ok."""
+        return self.file_size_checked(path)[1]
+
+    def is_directory_checked(self, path):
+        """Return (ok, is_directory). ``ok`` is False on error."""
         if not self.valid_path(path):
-            return 0
-        err, res = self._legacy_op(MICROSDEXP_CMD_FILE_SIZE, path, want_result=True)
-        return res if err == 0 else 0
+            return (False, False)
+        err, res = self._legacy_op(MICROSDEXP_CMD_IS_DIRECTORY, path, want_result=True)
+        return (err == 0, err == 0 and res == 1)
 
     def is_directory(self, path):
-        """
-        :param path: Path on the card
-        :type path: str
-        :return: `True` if the path is a directory
-        :rtype: bool
-        """
-        if not self.valid_path(path):
-            return False
-        err, res = self._legacy_op(MICROSDEXP_CMD_IS_DIRECTORY, path, want_result=True)
-        return err == 0 and res == 1
+        """True if the path is a directory — check last_ok on error."""
+        return self.is_directory_checked(path)[1]
 
     def firmware_banner(self):
         """

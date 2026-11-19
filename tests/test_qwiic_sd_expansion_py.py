@@ -467,5 +467,26 @@ class TestNonBlocking(unittest.TestCase):
         self.assertEqual(bytes(got), payload)
 
 
+class TestCheckedQueries(unittest.TestCase):
+    def test_checked_queries(self):
+        dev, _bus = make_device()
+        self.assertTrue(dev.begin())
+        f = dev.open("CHECK.BIN", "w")
+        self.assertIsNotNone(f)
+        self.assertEqual(f.write(b"12345678"), 8)
+        self.assertTrue(f.close())
+
+        ok, present = dev.exists_checked("CHECK.BIN")
+        self.assertTrue(ok)
+        self.assertTrue(present)
+        ok, size = dev.file_size_checked("CHECK.BIN")
+        self.assertTrue(ok)
+        self.assertEqual(size, 8)
+        ok, isdir = dev.is_directory_checked("CHECK.BIN")
+        self.assertTrue(ok)
+        self.assertFalse(isdir)
+        self.assertTrue(dev.last_ok)
+
+
 if __name__ == "__main__":
     unittest.main()
