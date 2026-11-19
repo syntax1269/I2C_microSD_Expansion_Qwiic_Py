@@ -194,8 +194,8 @@ driver; when omitted, `qwiic_i2c.getI2CDriver()` is used.
 | `version()` | Module firmware string, e.g. `"18.8.22"` (parsed from the v18.8.0+ banner or the legacy short answer) |
 | `firmware_banner()` | Full 0x0F answer: clock line, product line, copyright (v18.8.0+) |
 | `firmware_clock_hz()` | Measured module clock from the banner, `0` on older firmware |
-| `temperature_k()` | Raw die-temperature word |
-| `adc_pa5()` | Raw 12-bit ADC word (`0xFFFF` = unavailable) |
+| `temperature_k()` | Whole kelvin (2-byte LE); `0xFFFF` on error |
+| `adc_pa5()` | Raw 12-bit ADC word; `0xFFFF` on error/unavailable |
 | `card_info()` | `CardInfo` (mounted, fat type, sectors, free clusters, SCK Hz) |
 
 `card_info().fat_type` is SdFat's `FatType`, not an ordinal: `0` = unmounted,

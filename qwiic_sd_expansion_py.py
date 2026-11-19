@@ -1126,14 +1126,16 @@ class QwiicSDExpansion(object):
 
     def temperature_k(self):
         """
-        Read the module die temperature (raw word; firmware defines units).
+        Read the module die temperature in whole kelvin (2-byte LE integer).
 
-        :return: The raw temperature word
+        :return: Die temperature in whole kelvin (e.g. 294 ≈ 21 °C), or
+                 0xFFFF on error
         :rtype: int
         """
         buf = self._read(MICROSDEXP_CMD_TEMP_READ, 2)
         if buf is None or len(buf) < 2:
-            return 0
+            self._last_error = MicroSDExpError.INVALID
+            return 0xFFFF
         self._last_error = MicroSDExpError.OK
         return _le16(buf, 0)
 
@@ -1141,13 +1143,13 @@ class QwiicSDExpansion(object):
         """
         Read the PA5 ADC channel (12-bit, VREF 1.024 V).
 
-        :return: The raw ADC word, or 0xFFFF when the channel is unavailable
+        :return: The raw ADC word, or 0xFFFF on error / unavailable channel
         :rtype: int
         """
         buf = self._read(MICROSDEXP_CMD_ADC_READ_PA5, 3)
         if buf is None or len(buf) < 2:
             self._last_error = MicroSDExpError.INVALID
-            return 0
+            return 0xFFFF
         if buf[0] == 0xFF and buf[1] == 0xFF:
             self._last_error = MicroSDExpError.INVALID
             return 0xFFFF

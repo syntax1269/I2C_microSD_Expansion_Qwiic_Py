@@ -3,6 +3,14 @@
 All notable changes to the SparkFun Qwiic (Qwiic_Py) driver for the I²C microSD
 Expansion. Follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-11-18
+
+### Fixed
+
+- **Consistent sensor error sentinel.** `temperature_k()` and `adc_pa5()` now
+  both return `0xFFFF` on any failure (bus error or short read), matching the
+  Arduino and CircuitPython ports. `temperature_k()` previously returned `0`.
+
 ## [1.0.1] - 2026-11-18
 
 Hardware-verified against an ESP32-S3 (CircuitPython 11) and the module running
