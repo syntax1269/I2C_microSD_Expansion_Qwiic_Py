@@ -413,5 +413,59 @@ class TestDiagnostics(unittest.TestCase):
             self.assertIn(key, report)
 
 
+class TestNonBlocking(unittest.TestCase):
+    def test_nonblocking_api(self):
+        from qwiic_sd_expansion_py import AsyncOp, ASYNC_BUSY
+        dev, _bus = make_device()
+        self.assertTrue(dev.begin())
+        payload = bytes((i * 7 + 3) & 0xFF for i in range(512))
+
+        op = AsyncOp()
+        self.assertTrue(dev.begin_open_write("NB.BIN", op))
+        for _ in range(2000):
+            if dev.poll_op(op) != ASYNC_BUSY:
+                break
+        else:
+            self.fail("open write never completed")
+
+        sent = 0
+        while sent < len(payload):
+            n = dev.write_now(payload[sent:])
+            if n == 0:
+                continue
+            sent += n
+        target = dev.committed_bytes()
+        for _ in range(2000):
+            if dev.committed_bytes() >= target:
+                break
+        else:
+            self.fail("commit never reached target")
+
+        op = AsyncOp()
+        self.assertTrue(dev.begin_close(op))
+        for _ in range(2000):
+            if dev.poll_op(op) != ASYNC_BUSY:
+                break
+        else:
+            self.fail("close never completed")
+
+        op = AsyncOp()
+        self.assertTrue(dev.begin_open_read("NB.BIN", op))
+        for _ in range(2000):
+            if dev.poll_op(op) != ASYNC_BUSY:
+                break
+        else:
+            self.fail("open read never completed")
+
+        got = bytearray()
+        for _ in range(4000):
+            chunk = dev.read_now(len(payload) - len(got))
+            if chunk:
+                got.extend(chunk)
+            if len(got) >= len(payload):
+                break
+        self.assertEqual(bytes(got), payload)
+
+
 if __name__ == "__main__":
     unittest.main()
