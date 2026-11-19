@@ -68,7 +68,7 @@ import time
 import qwiic_i2c
 
 # Host-library version (kept in sync with setup.py and the other ports).
-__version__ = "1.0.1"
+__version__ = "1.0.3"
 
 #===============================================================================
 # Device identification
