@@ -58,6 +58,17 @@ Design notes
   ``clear_error()`` and cannot be hidden.
 * ``temperature_k()`` and ``adc_pa5()`` return ``0xFFFF`` on any failure.
 
+Diagnostics
+-----------
+
+:meth:`~qwiic_sd_expansion_py.QwiicSDExpansion.diagnostics` returns a one-page
+health report for troubleshooting. It is safe before ``begin()`` (unreadable
+fields show as ``n/a``) and does not change ``last_error``.
+
+.. code-block:: python
+
+   print(microSDexp.diagnostics())
+
 .. toctree::
     :caption: API Reference
     :maxdepth: 3

@@ -399,5 +399,19 @@ class TestPinsAndBitBang(unittest.TestCase):
         self.assertLessEqual(bus.microSDexp.largest_write_payload, 32)
 
 
+class TestDiagnostics(unittest.TestCase):
+    def test_diagnostics_report(self):
+        microSDexp, _bus = make_device()
+        self.assertTrue(microSDexp.begin())
+        report = microSDexp.diagnostics()
+        for key in ("I2C microSD Expansion", "Module detected:   yes",
+                    "Firmware version:", "Protocol version:  2",
+                    "SD card detected:  yes", "Filesystem:        FAT32",
+                    "Capacity:", "Free space:", "I2C address:       0x6E",
+                    "I2C speed:         n/a (host bus)",
+                    "Communication:     OK"):
+            self.assertIn(key, report)
+
+
 if __name__ == "__main__":
     unittest.main()

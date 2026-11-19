@@ -68,7 +68,7 @@ import time
 import qwiic_i2c
 
 # Host-library version (kept in sync with setup.py and the other ports).
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 
 #===============================================================================
 # Device identification
@@ -387,6 +387,11 @@ def _le16(b, off):
 
 def _le32(b, off):
     return b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24)
+
+def _diag_bytes(n):
+    """Format a byte count like the ESP32 gateway's cardinfo."""
+    return "%.1f MiB / %.2f GiB" % (n / 1048576.0, n / 1073741824.0)
+
 
 
 #===============================================================================
@@ -1212,6 +1217,57 @@ class QwiicSDExpansion(object):
         out.sck_hz = _le32(buf, 20)
         self._last_error = MicroSDExpError.OK
         return out
+
+    def diagnostics(self):
+        """
+        Return a one-page health report for troubleshooting.
+
+        Reports module presence, firmware and protocol version, card/filesystem
+        state, capacity and free space, the bound I2C address and a communication
+        verdict. Safe to call before ``begin()``: fields that could not be read
+        are shown as ``n/a``. The call does not change ``last_error``.
+
+        Free space uses the module's ``free_clusters`` value; a reported 0 means
+        unknown (scan pending) or a full card, so the report says ``unknown``.
+        The Qwiic bus speed is owned by the host driver, so it is shown as
+        ``n/a (host bus)``.
+        """
+        preserved = self.last_error
+        lines = ["I2C microSD Expansion", "---------------------"]
+        st = self.read_status()
+        lines.append("Module detected:   %s" % ("yes" if st is not None else "no"))
+        lines.append("Protocol version:  %s" % (str(st.rev) if st is not None else "n/a"))
+
+        fw = self.version()
+        lines.append("Firmware version:  %s" % (fw if fw else "unknown"))
+
+        ci = self.card_info()
+        lines.append("SD card detected:  %s" % ("yes" if ci is not None and ci.mounted else "no"))
+        if ci is not None:
+            fat_names = {12: "FAT12", 16: "FAT16", 32: "FAT32", 64: "exFAT"}
+            lines.append("Filesystem:        %s" % fat_names.get(ci.fat_type, "unknown"))
+            capacity = ci.sector_count * 512
+            lines.append("Capacity:          %s" % (
+                _diag_bytes(capacity) if capacity else "n/a"))
+            if ci.cluster_count > 0 and ci.free_clusters > 0:
+                cluster = ((capacity // ci.cluster_count + 256) // 512) * 512
+                lines.append("Free space:        %s" % _diag_bytes(ci.free_clusters * cluster))
+            elif ci.free_clusters == 0:
+                lines.append("Free space:        unknown")
+            else:
+                lines.append("Free space:        n/a")
+        else:
+            lines.extend(["Filesystem:        n/a",
+                          "Capacity:          n/a",
+                          "Free space:        n/a"])
+
+        lines.append("I2C address:       0x%02X" % self.address)
+        lines.append("I2C speed:         n/a (host bus)")
+        lines.append("Communication:     %s" % (
+            "OK" if st is not None and st.error == 0 else "CHECK"))
+
+        self._last_error = preserved
+        return "\n".join(lines)
 
     def list_dir(self, path, max_entries=64):
         """

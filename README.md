@@ -335,6 +335,34 @@ path (write pushes and repeated-START reads through reusable buffers), and the
 no-module path. Run it with `python -m unittest discover -s tests -v`.
 ---
 
+## Diagnostics
+
+`diagnostics()` returns a one-page report for troubleshooting:
+
+```python
+microSDexp.begin()
+print(microSDexp.diagnostics())
+```
+
+```text
+I2C microSD Expansion
+---------------------
+Module detected:   yes
+Firmware version:  18.8.23
+Protocol version:  2
+SD card detected:  yes
+Filesystem:        FAT32
+Capacity:          3810.0 MiB / 3.72 GiB
+Free space:        3801.9 MiB / 3.71 GiB
+I2C address:       0x6E
+I2C speed:         n/a (host bus)
+Communication:     OK
+```
+
+It is safe to call before `begin()`; unreadable fields show as `n/a`. The call
+does not change `last_error`. Bus speed is owned by the Qwiic host driver, so
+it is reported as `n/a (host bus)`.
+
 ## 10. Documentation
 
 Full API documentation is published at https://i2c-microsd-expansion-qwiic-py.readthedocs.io/ and can be built locally with Sphinx from docs/.
