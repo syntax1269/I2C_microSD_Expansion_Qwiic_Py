@@ -333,3 +333,8 @@ query operations, `card_info`/`version`, pin-mode de-duplication, EEPROM save,
 the 85-pixel frame limit, bit-bang workspace writes, the raw `busio.I2C` fast
 path (write pushes and repeated-START reads through reusable buffers), and the
 no-module path. Run it with `python -m unittest discover -s tests -v`.
+---
+
+## 10. Documentation
+
+Full API documentation is published at https://i2c-microsd-expansion-qwiic-py.readthedocs.io/ and can be built locally with Sphinx from docs/.
