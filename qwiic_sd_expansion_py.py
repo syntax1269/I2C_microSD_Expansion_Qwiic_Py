@@ -53,9 +53,8 @@ This package can be used with the overall `SparkFun Qwiic Python Package
 New to Qwiic? Take a look at the entire `SparkFun Qwiic ecosystem
 <https://www.sparkfun.com/qwiic>`_
 
-Requires module firmware >= 18.7.6 (protocol rev 2) for the file API; the
-pin/bit-bang API needs >= 18.5.2, and buffered-frame-only NeoPixel output (a
-cleared workspace goes dark) needs >= 18.8.0. ``version()`` reports what the
+Uses protocol revision 2 for the file API, pin/bit-bang and buffered-frame
+NeoPixel output. ``version()`` reports what the
 module is running.
 """
 
@@ -68,7 +67,7 @@ import time
 import qwiic_i2c
 
 # Host-library version (kept in sync with setup.py and the other ports).
-__version__ = "1.0.7"
+__version__ = "1.0.8"
 
 # ---- Non-blocking API types ----------------------------------------------
 ASYNC_IOERR = -2   # STATUS read failed
@@ -124,7 +123,7 @@ MICROSDEXP_CMD_MAKE_DIR = 0x09  # STOP -> create directory at Filename
 MICROSDEXP_CMD_REMOVE_DIR = 0x0A  # STOP -> remove empty directory
 MICROSDEXP_CMD_REMOVE_FILE = 0x0B  # STOP -> delete file at Filename
 MICROSDEXP_CMD_CLOCK_SET = 0x0E  # write: 6 B [Y,M,D,h,m,s]; STOP applies
-MICROSDEXP_CMD_VERSION = 0x0F  # read: version string; >=18.8.0 answers with a banner
+MICROSDEXP_CMD_VERSION = 0x0F  # read: version string (banner frame)
 
 # ---- Pin / extension commands ----
 MICROSDEXP_CMD_PA5_SET_MODE = 0x10
@@ -139,6 +138,14 @@ MICROSDEXP_CMD_ADC_READ_PA5 = 0x18
 MICROSDEXP_CMD_ADC_READ_PB3 = 0x19
 MICROSDEXP_CMD_SAVEEEPROM = 0x1A  # STOP -> persist pin modes + I2C addr to EEPROM
 MICROSDEXP_CMD_PIN_STATE_READ = 0x1C
+# Extra user pins
+MICROSDEXP_CMD_PA0_SET_MODE = 0x32
+MICROSDEXP_CMD_PA0_CONTROL = 0x33
+MICROSDEXP_CMD_ADC_READ_PA4 = 0x34
+MICROSDEXP_CMD_PA1_SET_MODE = 0x35
+MICROSDEXP_CMD_PA1_CONTROL = 0x36
+MICROSDEXP_CMD_PA4_SET_MODE = 0x37
+MICROSDEXP_CMD_PA4_CONTROL = 0x38
 
 # ---- Async protocol (rev 2) ----
 MICROSDEXP_CMD_STATUS = 0x20  # read: 12-byte status frame
@@ -154,9 +161,14 @@ MICROSDEXP_CMD_BITBANG_BUFFER = 0x2C
 MICROSDEXP_CMD_BITBANG_EXECUTE = 0x2D
 MICROSDEXP_CMD_BITBANG_CLEAR = 0x2E
 MICROSDEXP_CMD_REBOOT = 0x2F  # write: reboot module
+MICROSDEXP_CMD_CARD_PRESENT = 0x39  # read: 1 byte, 1 = card inserted
 
 # ---- Module expansion pin IDs (bit-bang and pin control) ----
+MICROSDEXP_PIN_PA0 = 0
+MICROSDEXP_PIN_PA1 = 1
+MICROSDEXP_PIN_PA4 = 4
 MICROSDEXP_PIN_PA5 = 5
+MICROSDEXP_PIN_PF7 = 7  # reserved
 MICROSDEXP_PIN_PB2 = 2
 MICROSDEXP_PIN_PB3 = 3
 
@@ -226,8 +238,8 @@ COMMIT_TIMEOUT_MS = 30000
 # device, so format() waits on its own budget instead of OP_TIMEOUT_MS.
 FORMAT_TIMEOUT_MS = 300000
 
-# 0x0F answers with a fixed 112 B banner buffer on firmware >= 18.8.0
-# ("Clock: ... \nI2C microSD Expansion vX.Y.Z\nCopyright ..."). Older firmware
+# 0x0F answers with a fixed 112 B banner buffer
+# ("Clock: ... \nI2C microSD Expansion vX.Y.Z\nCopyright ..."). The
 # returns the bare version string followed by NUL padding.
 VERSION_BANNER_BYTES = 112
 
@@ -284,6 +296,7 @@ class MicroSDExpError(object):
     INVALID = 6
     OVERFLOW = 7
     TIMEOUT = 8
+    NO_CARD = 9
 
 
 class _ErrorSlot:
@@ -390,16 +403,25 @@ class DirEntry(object):
 
 
 # Expansion pin -> module command byte (the pair is per pin on the wire).
-_PIN_IDS = (MICROSDEXP_PIN_PA5, MICROSDEXP_PIN_PB2, MICROSDEXP_PIN_PB3)
+_PIN_IDS = (
+    MICROSDEXP_PIN_PA0, MICROSDEXP_PIN_PA1, MICROSDEXP_PIN_PA4,
+    MICROSDEXP_PIN_PA5, MICROSDEXP_PIN_PB2, MICROSDEXP_PIN_PB3,
+)
 _PIN_MODE_CMD = {
     MICROSDEXP_PIN_PA5: MICROSDEXP_CMD_PA5_SET_MODE,
     MICROSDEXP_PIN_PB2: MICROSDEXP_CMD_PB2_SET_MODE,
     MICROSDEXP_PIN_PB3: MICROSDEXP_CMD_PB3_SET_MODE,
+    MICROSDEXP_PIN_PA0: MICROSDEXP_CMD_PA0_SET_MODE,
+    MICROSDEXP_PIN_PA1: MICROSDEXP_CMD_PA1_SET_MODE,
+    MICROSDEXP_PIN_PA4: MICROSDEXP_CMD_PA4_SET_MODE,
 }
 _PIN_CONTROL_CMD = {
     MICROSDEXP_PIN_PA5: MICROSDEXP_CMD_PA5_CONTROL,
     MICROSDEXP_PIN_PB2: MICROSDEXP_CMD_PB2_CONTROL,
     MICROSDEXP_PIN_PB3: MICROSDEXP_CMD_PB3_CONTROL,
+    MICROSDEXP_PIN_PA0: MICROSDEXP_CMD_PA0_CONTROL,
+    MICROSDEXP_PIN_PA1: MICROSDEXP_CMD_PA1_CONTROL,
+    MICROSDEXP_PIN_PA4: MICROSDEXP_CMD_PA4_CONTROL,
 }
 
 
@@ -537,6 +559,14 @@ class QwiicSDExpansion(object):
 
     connected = property(is_connected)
 
+    def reset_async_state(self):
+        """Clear an abandoned op plus the optimistic file state it set."""
+        self._async_pending = False
+        self._file_open = False
+        self._read_started = False
+        self._written = 0
+        self._base_written = 0
+
     def begin(self):
         """
         Initializes this device with default parameters
@@ -549,6 +579,7 @@ class QwiicSDExpansion(object):
         :return: Returns `True` if successful, otherwise `False`
         :rtype: bool
         """
+        self.reset_async_state()  # a re-begin follows a power cycle / reconnect
         if self.read_status() is not None:
             self._last_error = MicroSDExpError.OK
             return True
@@ -843,7 +874,7 @@ class QwiicSDExpansion(object):
         The portable ``writeReadBlock`` path builds two boxed lists per call
         (the one-byte command and the returned buffer), which is significant
         here because a streaming read issues a STATUS query before every
-        drain -- 4-5 list rebuilds per 256 B block on the ESP32-S3 bench.
+        drain -- 4-5 list rebuilds per 256 B block on a 1 MHz I²C host.
         This variant reuses a one-byte command buffer and a growable RX
         buffer, so the only allocation is the ``bytes`` copy returned to the
         caller.
@@ -1049,6 +1080,13 @@ class QwiicSDExpansion(object):
     #---------------------------------------------------------------------------
     # Directory and query operations
 
+    def _guard_single_handle(self):
+        """Mutating housekeeping commands must not disturb an open file/op."""
+        if self._file_open or self._async_pending:
+            self._last_error = MicroSDExpError.INVALID
+            return False
+        return True
+
     def mkdir(self, path):
         """
         Create a directory.
@@ -1058,7 +1096,7 @@ class QwiicSDExpansion(object):
         :return: `True` on success
         :rtype: bool
         """
-        if not self.valid_path(path):
+        if not self._guard_single_handle() or not self.valid_path(path):
             return False
         return self._legacy_op(MICROSDEXP_CMD_MAKE_DIR, path)[0] == 0
 
@@ -1071,7 +1109,7 @@ class QwiicSDExpansion(object):
         :return: `True` on success
         :rtype: bool
         """
-        if not self.valid_path(path):
+        if not self._guard_single_handle() or not self.valid_path(path):
             return False
         return self._legacy_op(MICROSDEXP_CMD_REMOVE_DIR, path)[0] == 0
 
@@ -1084,7 +1122,7 @@ class QwiicSDExpansion(object):
         :return: `True` on success
         :rtype: bool
         """
-        if not self.valid_path(path):
+        if not self._guard_single_handle() or not self.valid_path(path):
             return False
         return self._legacy_op(MICROSDEXP_CMD_REMOVE_FILE, path)[0] == 0
 
@@ -1125,13 +1163,11 @@ class QwiicSDExpansion(object):
         """
         Read the firmware's full identification banner.
 
-        Firmware >= 18.8.0 answers CMD_VERSION with a multi-line banner::
+        The module answers CMD_VERSION with a multi-line banner::
 
-            Clock: 20000000 Hz (fuse OSCCFG=0x7E)
-            I2C microSD Expansion v18.8.22
+            Clock: <measured Hz>
+            I2C microSD Expansion v<version>
             Copyright (C) 2026 syntax1269@gmail.com
-
-        Older firmware answers with the bare version string ("18.7.6").
 
         :return: The banner text (newline separated), or "" on error
         :rtype: str
@@ -1149,11 +1185,10 @@ class QwiicSDExpansion(object):
         """
         Read the module firmware version.
 
-        Handles both answer shapes: the bare string used up to v18.7.x and the
-        multi-line banner used from v18.8.0 (where the first line is the
+        Handles the multi-line banner (where the first line is the
         measured clock, not the version).
 
-        :return: The version string (e.g. "18.8.22"), or "" on error
+        :return: The version string, or "" on error
         :rtype: str
         """
         text = self.firmware_banner()
@@ -1172,7 +1207,7 @@ class QwiicSDExpansion(object):
 
     def firmware_clock_hz(self):
         """
-        Read the clock the module measured at power-up (firmware >= 18.8.0).
+        Read the clock the module measured at power-up.
 
         :return: The clock in Hz, or 0 when the banner does not report one
         :rtype: int
@@ -1201,6 +1236,38 @@ class QwiicSDExpansion(object):
             return 0xFFFF
         self._last_error = MicroSDExpError.OK
         return _le16(buf, 0)
+
+    def adc_pin(self, pin):
+        """Raw 12-bit ADC word by logical pin ID (PA5=5, PA4=4)."""
+        commands = {
+            MICROSDEXP_PIN_PA5: MICROSDEXP_CMD_ADC_READ_PA5,
+            MICROSDEXP_PIN_PA4: MICROSDEXP_CMD_ADC_READ_PA4,
+        }
+        if pin not in commands:
+            self._last_error = MicroSDExpError.INVALID
+            return 0xFFFF
+        buf = self._read(commands[pin], 3)
+        if len(buf) < 2:
+            self._last_error = MicroSDExpError.INVALID
+            return 0xFFFF
+        if buf[0] == 0xFF and buf[1] == 0xFF:
+            self._last_error = MicroSDExpError.INVALID
+            return 0xFFFF
+        self._last_error = MicroSDExpError.OK
+        return _le16(buf, 0)
+
+    def card_present(self):
+        """True while a card is inserted; False on no card or I/O error.
+
+        Sets ``last_error`` to ``NO_CARD`` when the answer is "no card".
+        """
+        buf = self._read(MICROSDEXP_CMD_CARD_PRESENT, 1)
+        if len(buf) < 1:
+            self._last_error = MicroSDExpError.INVALID
+            return False
+        self._last_error = (MicroSDExpError.OK if buf[0]
+                            else MicroSDExpError.NO_CARD)
+        return buf[0] != 0
 
     def adc_pa5(self):
         """
@@ -1391,7 +1458,12 @@ class QwiicSDExpansion(object):
         if not self._async_pending:
             return st.error
         self._async_pending = False
-        if op.kind == OP_OPEN_WRITE:
+        if st.error != 0 and op.kind in (OP_OPEN_WRITE, OP_OPEN_READ):
+            # The submit path set _file_open optimistically. Undo it when the
+            # OPEN fails, and never prime a stream on a file that never opened.
+            self._file_open = False
+            self._read_started = False
+        elif op.kind == OP_OPEN_WRITE:
             self._base_written = st.result
         elif op.kind == OP_OPEN_READ:
             self._base_written = st.result
@@ -1610,6 +1682,9 @@ class QwiicSDExpansion(object):
         return True
 
     def _open_via_cmd(self, cmd, path):
+        if self._async_pending:
+            self._last_error = MicroSDExpError.INVALID
+            return False
         if not self.valid_path(path):
             return False
         self._append_mode = False
@@ -1681,6 +1756,12 @@ class QwiicSDExpansion(object):
         :return: The number of bytes accepted
         :rtype: int
         """
+        if not data:
+            self._last_error = MicroSDExpError.OK  # zero-length is a no-op
+            return 0
+        if self._async_pending:
+            self._last_error = MicroSDExpError.INVALID
+            return 0
         if not data or not self._file_open:
             if not self._file_open:
                 self._last_error = MicroSDExpError.NO_FILE
@@ -1774,6 +1855,12 @@ class QwiicSDExpansion(object):
         :return: The bytes read (short at end of file)
         :rtype: bytes
         """
+        if n == 0:
+            self._last_error = MicroSDExpError.OK  # zero-length is a no-op
+            return b""
+        if self._async_pending:
+            self._last_error = MicroSDExpError.INVALID
+            return b""
         if n == 0 or not self._file_open:
             if not self._file_open:
                 self._last_error = MicroSDExpError.NO_FILE
@@ -1826,6 +1913,9 @@ class QwiicSDExpansion(object):
         :return: `True` when the data is on the card
         :rtype: bool
         """
+        if self._async_pending:
+            self._last_error = MicroSDExpError.INVALID
+            return False
         if not self._file_open or self._append_mode or self._read_started:
             return True
         target = self._base_written + self._written
@@ -1840,6 +1930,9 @@ class QwiicSDExpansion(object):
         :return: `True` on success
         :rtype: bool
         """
+        if self._async_pending:
+            self._last_error = MicroSDExpError.INVALID
+            return False
         if not self._file_open:
             return True
         if self._append_mode:
@@ -2130,6 +2223,9 @@ class QwiicSDExpansion(object):
         :rtype: bool
         """
         ok = self._write(bytes([MICROSDEXP_CMD_REBOOT]))
+        # The module drops every in-flight op on reset; an abandoned token
+        # must not leave _async_pending set forever.
+        self.reset_async_state()
         self._last_error = MicroSDExpError.OK if ok else MicroSDExpError.NO_MODULE
         return ok
 
@@ -2143,6 +2239,9 @@ class QwiicSDExpansion(object):
         :return: `True` on success
         :rtype: bool
         """
+        if self._async_pending:
+            self._last_error = MicroSDExpError.INVALID
+            return False
         if mode > 1:
             self._last_error = MicroSDExpError.INVALID
             return False

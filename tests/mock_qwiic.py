@@ -60,11 +60,11 @@ class MockMicroSDExp(object):
         self._state = protocol.MICROSDEXP_ST_IDLE
         self._pending_result = 0
         self._committed = 0
-        # Firmware >= 18.8.0 answers 0x0F with the multi-line banner, not the
+        # The module answers 0x0F with the multi-line banner, not the
         # bare version. Tests override this to exercise the legacy shape.
         self._version = (
-            b"Clock: 20000000 Hz (fuse OSCCFG=0x7E)\n"
-            b"I2C microSD Expansion v18.8.22\n"
+            b"Clock: 20000000 Hz (measured Hz)\n"
+            b"I2C microSD Expansion v1.2.3\n"
             b"Copyright (C) 2026 syntax1269@gmail.com\n"
         )
         self._list_payload = b""
@@ -185,15 +185,36 @@ class MockMicroSDExp(object):
                 raise OSError(3, "NACK mode")
             self._pb3_mode = data[0] if data else 0
             return
+        if cmd == protocol.MICROSDEXP_CMD_PA0_SET_MODE:
+            if data and (data[0] > 3 or data[0] == 1):
+                raise OSError(3, "NACK mode (PA0 digital only)")
+            self._pa0_mode = data[0] if data else 0
+            return
+        if cmd == protocol.MICROSDEXP_CMD_PA1_SET_MODE:
+            if data and data[0] > 3:
+                raise OSError(3, "NACK mode")
+            self._pa1_mode = data[0] if data else 0
+            return
+        if cmd == protocol.MICROSDEXP_CMD_PA4_SET_MODE:
+            if data and data[0] > 4:
+                raise OSError(3, "NACK mode")
+            self._pa4_mode = data[0] if data else 0
+            return
         if cmd in (
             protocol.MICROSDEXP_CMD_PA5_CONTROL,
             protocol.MICROSDEXP_CMD_PB2_CONTROL,
             protocol.MICROSDEXP_CMD_PB3_CONTROL,
+            protocol.MICROSDEXP_CMD_PA0_CONTROL,
+            protocol.MICROSDEXP_CMD_PA1_CONTROL,
+            protocol.MICROSDEXP_CMD_PA4_CONTROL,
         ):
             mode = {
                 protocol.MICROSDEXP_CMD_PA5_CONTROL: self._pa5_mode,
                 protocol.MICROSDEXP_CMD_PB2_CONTROL: self._pb2_mode,
                 protocol.MICROSDEXP_CMD_PB3_CONTROL: self._pb3_mode,
+                protocol.MICROSDEXP_CMD_PA0_CONTROL: getattr(self, "_pa0_mode", 0),
+                protocol.MICROSDEXP_CMD_PA1_CONTROL: getattr(self, "_pa1_mode", 0),
+                protocol.MICROSDEXP_CMD_PA4_CONTROL: getattr(self, "_pa4_mode", 0),
             }[cmd]
             if mode >= 2:
                 raise OSError(3, "NACK control in input mode")
@@ -370,10 +391,14 @@ class MockMicroSDExp(object):
             data = self._version
         elif cmd == protocol.MICROSDEXP_CMD_TEMP_READ:
             data = bytes([0x10, 0x01])  # 0x0110 = 272 raw
+        elif cmd == protocol.MICROSDEXP_CMD_ADC_READ_PA4:
+            return bytes((0x78, 0x56, 0x00))
         elif cmd == protocol.MICROSDEXP_CMD_ADC_READ_PA5:
             data = bytes([0x34, 0x12, 0x00])
         elif cmd == protocol.MICROSDEXP_CMD_ADC_READ_PB3:
             data = b"\xff"
+        elif cmd == protocol.MICROSDEXP_CMD_CARD_PRESENT:
+            data = b"\x00" if not getattr(self, "_card_present", True) else b"\x01"
         elif cmd == protocol.MICROSDEXP_CMD_PIN_STATE_READ:
             data = b"\x00"
         elif cmd == protocol.MICROSDEXP_CMD_CARD_INFO:

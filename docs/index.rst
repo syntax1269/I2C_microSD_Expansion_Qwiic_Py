@@ -18,7 +18,7 @@ drives the module's expansion pins and bit-bang engine over plain I²C.
    if not microSDexp.begin():
        raise SystemExit("microSD expansion not found")
 
-   print(microSDexp.version())          # e.g. "18.8.22"
+   print(microSDexp.version())          # e.g. "<version>"
 
    f = microSDexp.open("HELLO.TXT", "w")
    f.write(b"HELLO-WORLD")
@@ -36,8 +36,8 @@ Requirements
 
 * A Python 3 host with ``qwiic_i2c`` and an I²C bus.
 * An I²C microSD Expansion module with a FAT16/FAT32-formatted microSD card.
-* Module firmware 18.5.x or newer for files, 18.5.2 for pins/bit-bang and
-  18.8.0 for banner frames and the measured-clock report.
+* The banner frame and the measured-clock report are available from
+  ``version()`` / ``firmware_clock_hz()``.
 
 Installation
 ------------
