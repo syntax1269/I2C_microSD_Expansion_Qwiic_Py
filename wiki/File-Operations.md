@@ -204,7 +204,7 @@ W [0x28, 0x00]                      # FORMAT, mode 0 = auto (1 = force FAT)
 wait_done(prev, timeout_ms=300000)
 ```
 
-`FORMAT` destroys all data on the card. Check `CARD_INFO` afterwards.
+`FORMAT` destroys all data on the card. Check `CARD_INFO` afterwards. It also converts cards that arrived as exFAT (common above 32 GB) to FAT16/FAT32 in place — no PC formatter needed.
 
 ---
 

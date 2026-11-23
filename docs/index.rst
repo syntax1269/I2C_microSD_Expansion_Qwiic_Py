@@ -35,7 +35,7 @@ Requirements
 ------------
 
 * A Python 3 host with ``qwiic_i2c`` and an I²C bus.
-* An I²C microSD Expansion module with a FAT16/FAT32-formatted microSD card.
+* An I²C microSD Expansion module with a microSD card (FAT16/FAT32, or an exFAT card the module can format in place — no PC needed).
 * ``version()`` returns the full 3-line firmware banner (version, product name,
   copyright). The measured CPU clock comes from a separate command,
   ``module_clock_hz()``; ``firmware_clock_hz()`` is a deprecated alias.

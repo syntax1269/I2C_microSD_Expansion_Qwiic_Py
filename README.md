@@ -376,7 +376,7 @@ the raw-`busio.I2C` fast path, and the no-module path.
 |---|---|---|
 | Driver not discovered | Not importable in the `qwiic` environment | Install with `pip install .` or place it in `qwiic/drivers/` |
 | `begin()` returns False | Wrong address / no common GND | Scan `0x6E`–`0x6F`; common GND |
-| Card not mounted | exFAT or unformatted card | Reformat FAT16/FAT32 |
+| Card not mounted | exFAT or unformatted card | Call `format()` once — the module rebuilds the FAT in place; no PC needed |
 | `NO_CARD` | No card inserted | Insert a card; `card_present()` reports the state |
 | Short or stale reads | Didn't wait for completion | Use the file object; the driver polls STATUS for you |
 | Short reads / NACKs on a Raspberry Pi (Pi 4 or earlier) | Broadcom BSC silicon bug with clock stretching | Add `dtoverlay=i2c-gpio` to `/boot/config.txt`, or use a Pi 5 |

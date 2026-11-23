@@ -47,6 +47,6 @@ southbridge uses Synopsys DesignWare I²C and is unaffected. See
 
 ## Before you start
 
-Format the card as FAT16/FAT32 (not exFAT), verify the module with an I²C scanner
+If the card is unformatted or came as exFAT (common above 32 GB), call `format()` once from your sketch — the module rebuilds the FAT in place, with no PC. Then verify the module with an I²C scanner
 at `0x6E`–`0x6F`, and check `version()` / `card_info()` before writing data. See
 [Expansion Pins](../wiki/Expansion-Pins.md) for the raw pin commands.
