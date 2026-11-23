@@ -67,7 +67,7 @@ import time
 import qwiic_i2c
 
 # Host-library version (kept in sync with setup.py and the other ports).
-__version__ = "1.0.8"
+__version__ = "1.0.9"
 
 # ---- Non-blocking API types ----------------------------------------------
 ASYNC_IOERR = -2   # STATUS read failed
@@ -122,8 +122,13 @@ MICROSDEXP_CMD_LIST_DIR = 0x08  # STOP -> TX stream: 'F'/'D' + NUL name + 4 B si
 MICROSDEXP_CMD_MAKE_DIR = 0x09  # STOP -> create directory at Filename
 MICROSDEXP_CMD_REMOVE_DIR = 0x0A  # STOP -> remove empty directory
 MICROSDEXP_CMD_REMOVE_FILE = 0x0B  # STOP -> delete file at Filename
-MICROSDEXP_CMD_CLOCK_SET = 0x0E  # write: 6 B [Y,M,D,h,m,s]; STOP applies
-MICROSDEXP_CMD_VERSION = 0x0F  # read: version string (banner frame)
+# CMD_CLOCK (0x0E) is bidirectional: write six bytes
+# [year-2000, month, day, hour, minute, second] (STOP applies), or read the SAME
+# six bytes back. It is a software RTC used for FAT file timestamps; it keeps
+# advancing once set. On boot the module defaults to 2026-11-01 00:00:00.
+MICROSDEXP_CMD_CLOCK = 0x0E
+MICROSDEXP_CMD_CLOCK_SET = MICROSDEXP_CMD_CLOCK  # legacy alias
+MICROSDEXP_CMD_VERSION = 0x0F  # read: NUL-terminated 3-line version banner
 
 # ---- Pin / extension commands ----
 MICROSDEXP_CMD_PA5_SET_MODE = 0x10
@@ -137,7 +142,10 @@ MICROSDEXP_CMD_TEMP_READ = 0x17
 MICROSDEXP_CMD_ADC_READ_PA5 = 0x18
 MICROSDEXP_CMD_ADC_READ_PB3 = 0x19
 MICROSDEXP_CMD_SAVEEEPROM = 0x1A  # STOP -> persist pin modes + I2C addr to EEPROM
+MICROSDEXP_CMD_MODULE_CLOCK = 0x1B  # read: 4 B LE measured CPU Hz
 MICROSDEXP_CMD_PIN_STATE_READ = 0x1C
+MICROSDEXP_CMD_PIN_MODE_READ = 0x1E  # read: 6 B modes PA5,PB2,PB3,PA0,PA1,PA4 (0xFF = absent)
+MICROSDEXP_CMD_VOLUME_NAME = 0x1F  # read: 16 B NUL-terminated volume label
 # Extra user pins
 MICROSDEXP_CMD_PA0_SET_MODE = 0x32
 MICROSDEXP_CMD_PA0_CONTROL = 0x33
@@ -181,7 +189,7 @@ MICROSDEXP_BITBANG_PROFILE_SCRIPT = 0x02
 # transaction may cross it: a NeoPixel frame is at most 255 B (85 pixels).
 BITBANG_WORKSPACE_SIZE = 256
 
-# ---- CARD_INFO.fat_type (SdFat's FatType) ----
+# ---- CARD_INFO.fat_type (filesystem type values) ----
 MICROSDEXP_FAT_NONE = 0
 MICROSDEXP_FAT12 = 12
 MICROSDEXP_FAT16 = 16
@@ -238,9 +246,12 @@ COMMIT_TIMEOUT_MS = 30000
 # device, so format() waits on its own budget instead of OP_TIMEOUT_MS.
 FORMAT_TIMEOUT_MS = 300000
 
-# 0x0F answers with a fixed 112 B banner buffer
-# ("Clock: ... \nI2C microSD Expansion vX.Y.Z\nCopyright ..."). The
-# returns the bare version string followed by NUL padding.
+# 0x0F answers with a fixed 112 B NUL-terminated buffer holding a 3-line
+# banner with no clock:
+#   v<version>
+#   I2C microSD Expansion
+#   Copyright (C) 2026 syntax1269@gmail.com
+# The measured CPU clock moved to CMD_MODULE_CLOCK (0x1B).
 VERSION_BANNER_BYTES = 112
 
 # STATUS.state values that mean "the submitted op has finished". Reads and
@@ -423,6 +434,24 @@ _PIN_CONTROL_CMD = {
     MICROSDEXP_PIN_PA1: MICROSDEXP_CMD_PA1_CONTROL,
     MICROSDEXP_PIN_PA4: MICROSDEXP_CMD_PA4_CONTROL,
 }
+# CMD_PIN_MODE_READ (0x1E) frame order and the index each logical pin ID maps
+# to. A byte of 0xFF means the pin is not present on the board.
+_PIN_MODE_READ_ORDER = ("PA5", "PB2", "PB3", "PA0", "PA1", "PA4")
+_PIN_MODE_READ_INDEX = {
+    MICROSDEXP_PIN_PA5: 0,
+    MICROSDEXP_PIN_PB2: 1,
+    MICROSDEXP_PIN_PB3: 2,
+    MICROSDEXP_PIN_PA0: 3,
+    MICROSDEXP_PIN_PA1: 4,
+    MICROSDEXP_PIN_PA4: 5,
+}
+_PIN_MODE_NAMES = (
+    "DIGITAL_OUTPUT",
+    "PWM_OUTPUT",
+    "DIGITAL_INPUT",
+    "INPUT_PULLUP",
+    "ANALOG_INPUT",
+)
 
 
 def _le16(b, off):
@@ -433,7 +462,7 @@ def _le32(b, off):
     return b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24)
 
 def _diag_bytes(n):
-    """Format a byte count like the ESP32 gateway's cardinfo."""
+    """Format a byte count for the module's diagnostics report."""
     return "%.1f MiB / %.2f GiB" % (n / 1048576.0, n / 1073741824.0)
 
 
@@ -1183,44 +1212,109 @@ class QwiicSDExpansion(object):
 
     def version(self):
         """
-        Read the module firmware version.
+        Read the module's full identification banner.
 
-        Handles the multi-line banner (where the first line is the
-        measured clock, not the version).
+        CMD_VERSION returns a NUL-padded 3-line banner with no clock::
 
-        :return: The version string, or "" on error
+            v<version>
+            I2C microSD Expansion
+            Copyright (C) 2026 syntax1269@gmail.com
+
+        The NUL padding and any trailing whitespace are stripped, but the
+        internal newlines are kept. Use :meth:`module_clock_hz` for the clock.
+
+        :return: The whole banner, or "" on error
         :rtype: str
         """
-        text = self.firmware_banner()
-        if not text:
+        buf = self._read(MICROSDEXP_CMD_VERSION, VERSION_BANNER_BYTES)
+        if not buf:
             return ""
-        for raw in text.split():
-            token = raw.strip("(),;")
-            if token[:1] in ("v", "V"):
-                token = token[1:]
-            parts = token.split(".")
-            if len(parts) >= 2 and all(part.isdigit() for part in parts):
-                return token
-        # No dotted token: banner truncated by the buffer or malformed.
-        self._last_error = MicroSDExpError.INVALID
-        return ""
+        end = 0
+        while end < len(buf) and buf[end] != 0:
+            end += 1
+        self._last_error = MicroSDExpError.OK
+        return bytes(buf[:end]).decode("ascii", "replace").rstrip()
+
+    def module_clock_hz(self):
+        """
+        Read the CPU clock the module measured at power-up (CMD 0x1B, 4 B LE).
+
+        :return: The clock in Hz, or 0 on error
+        :rtype: int
+        """
+        buf = self._read(MICROSDEXP_CMD_MODULE_CLOCK, 4)
+        if buf is None or len(buf) < 4:
+            self._last_error = MicroSDExpError.INVALID
+            return 0
+        self._last_error = MicroSDExpError.OK
+        return _le32(buf, 0)
 
     def firmware_clock_hz(self):
         """
-        Read the clock the module measured at power-up.
+        Deprecated alias for :meth:`module_clock_hz`.
 
-        :return: The clock in Hz, or 0 when the banner does not report one
+        The clock is no longer part of the version banner; this method now
+        reads CMD_MODULE_CLOCK (0x1B) directly.
+
+        :return: The clock in Hz, or 0 on error
         :rtype: int
         """
-        text = self.firmware_banner()
-        for line in text.splitlines():
-            line = line.strip()
-            if line.lower().startswith("clock:"):
-                parts = line.replace(":", " ").replace("(", " ").split()
-                for part in parts:
-                    if part.isdigit():
-                        return int(part)
-        return 0
+        return self.module_clock_hz()
+
+    def pin_mode(self, pin_id):
+        """
+        Read the configured mode of one expansion pin (CMD 0x1E).
+
+        :param pin_id: MICROSDEXP_PIN_PA5 / _PB2 / _PB3 / _PA0 / _PA1 / _PA4
+        :type pin_id: int
+        :return: Mode 0..4, 0xFF if the pin is absent, 0xFF on error
+        :rtype: int
+        """
+        index = _PIN_MODE_READ_INDEX.get(pin_id)
+        if index is None:
+            self._last_error = MicroSDExpError.INVALID
+            return 0xFF
+        buf = self._read(MICROSDEXP_CMD_PIN_MODE_READ, 6)
+        if buf is None or len(buf) < 6:
+            self._last_error = MicroSDExpError.INVALID
+            return 0xFF
+        self._last_error = MicroSDExpError.OK
+        return buf[index]
+
+    def pin_modes(self):
+        """
+        Read all six expansion-pin modes in one CMD 0x1E transaction.
+
+        :return: Mapping ``PA5, PB2, PB3, PA0, PA1, PA4`` -> mode (0..4),
+                  or ``None`` for a pin absent on the board. Empty on error.
+        :rtype: dict
+        """
+        buf = self._read(MICROSDEXP_CMD_PIN_MODE_READ, 6)
+        if buf is None or len(buf) < 6:
+            self._last_error = MicroSDExpError.INVALID
+            return {}
+        self._last_error = MicroSDExpError.OK
+        return {
+            name: (None if buf[index] == 0xFF else buf[index])
+            for index, name in enumerate(_PIN_MODE_READ_ORDER)
+        }
+
+    def volume_name(self):
+        """
+        Read the FAT volume label (CMD 0x1F, 16 B, NUL-terminated).
+
+        :return: The volume label, or "" if none / on error
+        :rtype: str
+        """
+        buf = self._read(MICROSDEXP_CMD_VOLUME_NAME, 16)
+        if not buf:
+            self._last_error = MicroSDExpError.INVALID
+            return ""
+        end = 0
+        while end < len(buf) and buf[end] != 0:
+            end += 1
+        self._last_error = MicroSDExpError.OK
+        return bytes(buf[:end]).decode("ascii", "replace").strip()
 
     def temperature_k(self):
         """
@@ -1314,30 +1408,39 @@ class QwiicSDExpansion(object):
         """
         Return a one-page health report for troubleshooting.
 
-        Reports module presence, firmware and protocol version, card/filesystem
-        state, capacity and free space, the bound I2C address and a communication
-        verdict. Safe to call before ``begin()``: fields that could not be read
-        are shown as ``n/a``. The call does not change ``last_error``.
+        Reports module presence, the full firmware banner, protocol version,
+        card/filesystem state, volume name, capacity and free space, the bound
+        I2C address, the module clock and every expansion pin's mode. Safe to
+        call before ``begin()``: fields that could not be read are shown as
+        ``n/a``. The call does not change ``last_error``.
 
-        Free space uses the module's ``free_clusters`` value; a reported 0 means
-        unknown (scan pending) or a full card, so the report says ``unknown``.
-        The Qwiic bus speed is owned by the host driver, so it is shown as
-        ``n/a (host bus)``.
+        The banner's second and third lines are printed on their own rows with
+        no field prefix. Free space uses the module's ``free_clusters`` value;
+        a reported 0 means unknown (scan pending) or a full card. The Qwiic bus
+        speed is owned by the host driver, so it is shown as ``n/a (host bus)``.
         """
         preserved = self.last_error
         lines = ["I2C microSD Expansion", "---------------------"]
         st = self.read_status()
         lines.append("Module detected:   %s" % ("yes" if st is not None else "no"))
+        clock = self.read_clock()
+        lines.append("Current Date/Time: %s" % (
+            "%04d-%02d-%02d %02d:%02d:%02d" % clock if clock else "n/a"))
         lines.append("Protocol version:  %s" % (str(st.rev) if st is not None else "n/a"))
 
-        fw = self.version()
-        lines.append("Firmware version:  %s" % (fw if fw else "unknown"))
+        fw_lines = self.version().splitlines() or ["unknown"]
+        lines.append("Firmware version:  %s" % fw_lines[0])
+        lines.extend(fw_lines[1:])
 
         ci = self.card_info()
         lines.append("SD card detected:  %s" % ("yes" if ci is not None and ci.mounted else "no"))
         if ci is not None:
             fat_names = {12: "FAT12", 16: "FAT16", 32: "FAT32", 64: "exFAT"}
             lines.append("Filesystem:        %s" % fat_names.get(ci.fat_type, "unknown"))
+        else:
+            lines.append("Filesystem:        n/a")
+        lines.append("Volume Name:       %s" % (self.volume_name() or "(none)"))
+        if ci is not None:
             capacity = ci.sector_count * 512
             lines.append("Capacity:          %s" % (
                 _diag_bytes(capacity) if capacity else "n/a"))
@@ -1349,12 +1452,22 @@ class QwiicSDExpansion(object):
             else:
                 lines.append("Free space:        n/a")
         else:
-            lines.extend(["Filesystem:        n/a",
-                          "Capacity:          n/a",
-                          "Free space:        n/a"])
+            lines.extend(["Capacity:          n/a", "Free space:        n/a"])
 
         lines.append("I2C address:       0x%02X" % self.address)
         lines.append("I2C speed:         n/a (host bus)")
+        clock = self.module_clock_hz()
+        lines.append("Module Clock:      %s" % ("%d Hz" % clock if clock else "n/a"))
+        modes = self.pin_modes()
+        for name in _PIN_MODE_READ_ORDER:
+            mode = modes.get(name)
+            if mode is None:
+                text = "absent" if modes else "n/a"
+            elif 0 <= mode <= 4:
+                text = _PIN_MODE_NAMES[mode]
+            else:
+                text = "unknown"
+            lines.append("PIN %s:           %s" % (name, text))
         lines.append("Communication:     %s" % (
             "OK" if st is not None and st.error == 0 else "CHECK"))
 
@@ -2215,9 +2328,83 @@ class QwiicSDExpansion(object):
         self._last_error = MicroSDExpError.OK if ok else MicroSDExpError.NO_MODULE
         return ok
 
+    def set_clock(self, year, month, day, hour, minute, second):
+        """
+        Set the module's software RTC date/time (CMD 0x0E, 6 B).
+
+        It is a software RTC used for FAT file timestamps; it keeps advancing
+        once set. The full ``year`` is converted to the one-byte offset from 2000 that the
+        wire protocol carries. Out-of-range fields are rejected locally with
+        ``last_error = INVALID`` and no I2C traffic.
+
+        :param year: Full year, 2000-2255 (stored as ``year - 2000``)
+        :type year: int
+        :param month: Month 1-12
+        :type month: int
+        :param day: Day 1-31
+        :type day: int
+        :param hour: Hour 0-23
+        :type hour: int
+        :param minute: Minute 0-59
+        :type minute: int
+        :param second: Second 0-59
+        :type second: int
+        :return: `True` if the command was acknowledged
+        :rtype: bool
+        """
+        try:
+            y = int(year) - 2000
+            mo = int(month)
+            d = int(day)
+            h = int(hour)
+            mi = int(minute)
+            s = int(second)
+        except (TypeError, ValueError):
+            self._last_error = MicroSDExpError.INVALID
+            return False
+        if not (
+            0 <= y <= 255
+            and 1 <= mo <= 12
+            and 1 <= d <= 31
+            and 0 <= h <= 23
+            and 0 <= mi <= 59
+            and 0 <= s <= 59
+        ):
+            self._last_error = MicroSDExpError.INVALID
+            return False
+        ok = self._write(bytes([MICROSDEXP_CMD_CLOCK, y, mo, d, h, mi, s]))
+        self._last_error = MicroSDExpError.OK if ok else MicroSDExpError.NO_MODULE
+        return ok
+
+    def read_clock(self):
+        """
+        Read the module's software RTC date/time (CMD 0x0E, 6 B).
+
+        The answer carries the same ``[year-2000, month, day, hour, minute,
+        second]`` layout that :meth:`set_clock` writes; the year is converted
+        back to a full four-digit value. A short/missing frame yields ``None``
+        and ``last_error = INVALID``.
+
+        :return: ``(year, month, day, hour, minute, second)``, or ``None`` on error
+        :rtype: tuple
+        """
+        buf = self._read(MICROSDEXP_CMD_CLOCK, 6)
+        if buf is None or len(buf) < 6:
+            self._last_error = MicroSDExpError.INVALID
+            return None
+        self._last_error = MicroSDExpError.OK
+        return (
+            2000 + buf[0],
+            buf[1],
+            buf[2],
+            buf[3],
+            buf[4],
+            buf[5],
+        )
+
     def reboot(self):
         """
-        Reboot the module (watchdog reset from its loop).
+        Reboot the module.
 
         :return: `True` if the command was acknowledged
         :rtype: bool

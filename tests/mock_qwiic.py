@@ -60,20 +60,26 @@ class MockMicroSDExp(object):
         self._state = protocol.MICROSDEXP_ST_IDLE
         self._pending_result = 0
         self._committed = 0
-        # The module answers 0x0F with the multi-line banner, not the
-        # bare version. Tests override this to exercise the legacy shape.
+        # The module answers 0x0F with a 3-line, NUL-terminated banner that
+        # carries no clock. Tests override this to exercise other shapes.
         self._version = (
-            b"Clock: 20000000 Hz (measured Hz)\n"
-            b"I2C microSD Expansion v1.2.3\n"
+            b"v1.0.0\n"
+            b"I2C microSD Expansion\n"
             b"Copyright (C) 2026 syntax1269@gmail.com\n"
         )
+        self._module_clock = 20000000
+        self._volume_name = b"SDCARD"
         self._list_payload = b""
         self._list_pos = 0
         self._pa5_mode = 0
         self._pb2_mode = 0
         self._pb3_mode = 0
         self._eeprom_saved = False
-        self._clock = None
+        # CMD 0x0E is bidirectional: write [year-2000, M, D, h, m, s], read the
+        # same six bytes back. The module boots at 2026-11-01 00:00:00.
+        self._clock = (26, 11, 1, 0, 0, 0)
+        # Test hook: truncate the CLOCK read to simulate a short frame.
+        self._clock_read_len = None
         self._rebooted = False
         # Bit-bang engine state (256 B workspace, buffered-length mark).
         self._bb_pin = 0
@@ -257,7 +263,7 @@ class MockMicroSDExp(object):
             f = self._files[self._open_path]
             f.extend(data)
             self._write_pos += len(data)
-            # The worker commits as it drains; surface progress via
+            # The module commits as it drains; surface progress via
             # STATUS.result so sync() (wait_for_committed) can complete.
             self._pending_result = len(f)
             self._committed = self._pending_result
@@ -388,7 +394,28 @@ class MockMicroSDExp(object):
             self.status_reads += 1
             data = self._status_bytes()
         elif cmd == protocol.MICROSDEXP_CMD_VERSION:
-            data = self._version
+            data = self._version.ljust(protocol.VERSION_BANNER_BYTES, b"\x00")
+        elif cmd == protocol.MICROSDEXP_CMD_MODULE_CLOCK:
+            data = self._module_clock.to_bytes(4, "little")
+        elif cmd == protocol.MICROSDEXP_CMD_CLOCK:
+            data = bytes(bytearray(self._clock or (26, 11, 1, 0, 0, 0)))
+            if self._clock_read_len is not None:
+                data = data[: self._clock_read_len]
+        elif cmd == protocol.MICROSDEXP_CMD_PIN_MODE_READ:
+            # PA5, PB2, PB3, PA0, PA1, PA4; 0xFF = pin absent on the board.
+            # The three extra pins are absent until a mode is configured.
+            data = bytes(
+                (
+                    self._pa5_mode,
+                    self._pb2_mode,
+                    self._pb3_mode,
+                    getattr(self, "_pa0_mode", 0xFF),
+                    getattr(self, "_pa1_mode", 0xFF),
+                    getattr(self, "_pa4_mode", 0xFF),
+                )
+            )
+        elif cmd == protocol.MICROSDEXP_CMD_VOLUME_NAME:
+            data = self._volume_name.ljust(16, b"\x00")[:16]
         elif cmd == protocol.MICROSDEXP_CMD_TEMP_READ:
             data = bytes([0x10, 0x01])  # 0x0110 = 272 raw
         elif cmd == protocol.MICROSDEXP_CMD_ADC_READ_PA4:

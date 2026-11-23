@@ -31,9 +31,14 @@ driver; when omitted, `qwiic_i2c.getI2CDriver()` is used. The alias
 | `last_error` / `sticky_error` / `clear_error()` | Last result / first failure since clear / reset both |
 | `file_open` | `True` while a file is open |
 | `read_status()` | Raw 12-byte `StatusFrame` |
-| `version()` | Firmware version string |
+| `version()` | Whole 3-line firmware banner (NUL padding stripped, internal newlines kept) |
 | `firmware_banner()` | Full CMD `0x0F` answer |
-| `firmware_clock_hz()` | Measured clock from the banner |
+| `module_clock_hz()` | Measured CPU Hz (CMD `0x1B`, 4 B LE) |
+| `firmware_clock_hz()` | Deprecated alias of `module_clock_hz()` |
+| `set_clock(y, mo, d, h, mi, s)` | Set the software RTC date/time (CMD `0x0E`, 6 B; full year converted to `year - 2000`), `True`/`False` |
+| `read_clock()` | Read the same 6 B back as `(year, month, day, hour, minute, second)`, or `None` on a short frame |
+| `volume_name()` | FAT volume label, `""` if none (CMD `0x1F`, 16 B) |
+| `diagnostics()` | One-page health report (includes `Current Date/Time`); leaves `last_error` unchanged |
 | `temperature_k()` / `adc_pa5()` | Whole-kelvin die temperature / raw 12-bit ADC word; both `0xFFFF` on error |
 | `card_present()` | `True` while a card is inserted |
 | `card_info()` | `CardInfo` (mounted, FAT type, sectors, SCK Hz) |
@@ -52,14 +57,27 @@ driver; when omitted, `qwiic_i2c.getI2CDriver()` is used. The alias
 ### Pins and bit-bang
 
 `set_pin_mode(pin, mode)`, `write_pin(pin, value)`, `save_pin_mode()`,
+`pin_mode(pin_id)` (mode `0..4`, `0xFF` if absent) and `pin_modes()` (names
+`PA5/PB2/PB3/PA0/PA1/PA4` -> mode or `None` for absent) — both from one CMD
+`0x1E` read. Modes are `DIGITAL_OUTPUT`, `PWM_OUTPUT`, `DIGITAL_INPUT`,
+`INPUT_PULLUP`, `ANALOG_INPUT`. Pin IDs: `PA5=5`, `PB2=2`, `PB3=3`, `PA0=0`,
+`PA1=1`, `PA4=4`.
 `bitbang_set_mode(pin)`, `bitbang_buffer(offset, data, length=None)`,
 `bitbang_execute(profile)`, `bitbang_clear()`, `show_neopixels(pin, grb,
 pixel_count=None)`.
 
 ### Housekeeping
 
-`set_clock_time(y, mo, d, h, mi, s)`, `reboot()`, `format(mode=0)` (destructive,
-up to 300 s).
+`set_clock(y, mo, d, h, mi, s)` and `read_clock()` are the preferred pair for the
+software RTC date/time: the full year is converted to the one-byte `year - 2000`
+offset on the wire (2000–2255), other fields are range-checked locally and
+invalid input sets `last_error = INVALID` without bus traffic. `read_clock()`
+restores the full year and returns `None` with `INVALID` on a short frame. It is
+a software RTC used for FAT file timestamps; it keeps advancing once set. The
+module boots at `2026-11-01 00:00:00`. See `examples/set_clock.py`.
+
+`set_clock_time(y, mo, d, h, mi, s)` is the older raw-byte writer (no conversion
+or validation). Also `reboot()` and `format(mode=0)` (destructive, up to 300 s).
 
 ## Classes
 
@@ -75,8 +93,10 @@ up to 300 s).
 
 ## Constants
 
-All `MICROSDEXP_*` wire constants are module-level: commands (`MICROSDEXP_CMD_*`),
-pin IDs (`MICROSDEXP_PIN_PA5=5`, `_PB2=2`, `_PB3=3`), bit-bang profiles
+All `MICROSDEXP_*` wire constants are module-level: commands
+(`MICROSDEXP_CMD_*`, including `CLOCK=0x0E` (alias `CLOCK_SET`),
+`MODULE_CLOCK=0x1B`, `PIN_MODE_READ=0x1E` and `VOLUME_NAME=0x1F`), pin IDs (`MICROSDEXP_PIN_PA5=5`, `_PB2=2`, `_PB3=3`,
+`_PA0=0`, `_PA1=1`, `_PA4=4`), bit-bang profiles
 (`MICROSDEXP_BITBANG_PROFILE_NEOPIXEL=1`, `_SCRIPT=2`), FAT types, STATUS
 states/errors, and `__version__`. They mirror the Arduino library's
 `protocol.h`; see the [Protocol Reference](../wiki/Protocol-Reference.md).

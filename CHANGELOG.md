@@ -2,6 +2,46 @@
 
 All notable changes to the Qwiic Python driver are documented here.
 
+## [Unreleased]
+
+### Added
+
+- Wire constants and methods for the new firmware commands:
+  `MICROSDEXP_CMD_MODULE_CLOCK` (`0x1B`), `MICROSDEXP_CMD_PIN_MODE_READ`
+  (`0x1E`) and `MICROSDEXP_CMD_VOLUME_NAME` (`0x1F`).
+- **`module_clock_hz()`** — read the measured CPU clock directly (4 B LE).
+  `firmware_clock_hz()` is now a deprecated alias of it; neither parses the
+  banner any more.
+- **`pin_mode(pin_id)`** / **`pin_modes()`** — read the configured mode (0..4)
+  of one or all six expansion pins (PA5, PB2, PB3, PA0, PA1, PA4) from a single
+  `0x1E` read; pins absent on the board report `0xFF` / `None`.
+- **`volume_name()`** — read the NUL-terminated FAT volume label (`0x1F`).
+- **`MICROSDEXP_CMD_CLOCK` (`0x0E`)** — the current firmware makes the clock
+  command bidirectional: it now returns the same six bytes it writes.
+  `CLOCK_SET` remains as a legacy alias.
+- **`set_clock(year, month, day, hour, minute, second)`** — set the software RTC
+  date/time, converting the full year to the one-byte `year - 2000` offset;
+  invalid fields set `INVALID` without bus traffic. **`read_clock()`** reads the
+  six bytes back as `(year, month, day, hour, minute, second)`, or `None` with
+  `INVALID` on a short frame. The clock is a software RTC used for FAT file
+  timestamps; it keeps advancing once set. The module boots at `2026-11-01 00:00:00`.
+- **`examples/set_clock.py`** — set a realistic date/time at startup, print
+  `read_clock()` and `diagnostics()`.
+
+### Changed
+
+- **`version()` now returns the whole 3-line firmware banner** (version, product
+  name, copyright), stripping NUL padding and trailing whitespace but keeping
+  internal newlines. The banner no longer contains the clock, so the old
+  dotted-token scan is gone. `firmware_banner()` is unchanged.
+- **`diagnostics()`** now prints the banner's extra lines on their own rows and
+  reports the volume name, module clock and all six pin modes in a fixed order.
+  It also prints `Current Date/Time: YYYY-MM-DD HH:MM:SS` (or `n/a`) immediately
+  after `Module detected:`.
+- Refreshed the in-memory mock, tests, README, API docs and wiki protocol
+  reference (new commands, bidirectional clock command and new banner format).
+  The mock now boots at `2026-11-01 00:00:00` and reports firmware `v1.0.0`.
+
 ## [1.0.8] - 2026-11-20
 
 ### Added (expansion pins)
@@ -64,7 +104,7 @@ All notable changes to the Qwiic Python driver are documented here.
 
 - Documented blocking behavior and worst-case timeouts for every high-level
   method in README and RTD docs. The Python ports remain synchronous; use a
-  worker thread/task if your application cannot block.
+  background thread/task if your application cannot block.
 
 ## [1.0.4] - 2026-11-19
 

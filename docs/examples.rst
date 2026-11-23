@@ -69,3 +69,13 @@ CSV logging plus a timed bit-bang script the module plays on PB2.
 .. literalinclude:: ../examples/ex9_threshold_bitbang_alert.py
     :caption: examples/ex9_threshold_bitbang_alert.py
     :linenos:
+
+Software RTC date/time (FAT file timestamps)
+---------------------------------------------
+
+Set the module's software RTC date/time at startup, then read it back and print a
+health report.
+
+.. literalinclude:: ../examples/set_clock.py
+    :caption: examples/set_clock.py
+    :linenos:

@@ -18,7 +18,7 @@ drives the module's expansion pins and bit-bang engine over plain I²C.
    if not microSDexp.begin():
        raise SystemExit("microSD expansion not found")
 
-   print(microSDexp.version())          # e.g. "<version>"
+   print(microSDexp.version())          # full 3-line firmware banner
 
    f = microSDexp.open("HELLO.TXT", "w")
    f.write(b"HELLO-WORLD")
@@ -36,8 +36,9 @@ Requirements
 
 * A Python 3 host with ``qwiic_i2c`` and an I²C bus.
 * An I²C microSD Expansion module with a FAT16/FAT32-formatted microSD card.
-* The banner frame and the measured-clock report are available from
-  ``version()`` / ``firmware_clock_hz()``.
+* ``version()`` returns the full 3-line firmware banner (version, product name,
+  copyright). The measured CPU clock comes from a separate command,
+  ``module_clock_hz()``; ``firmware_clock_hz()`` is a deprecated alias.
 
 Installation
 ------------
@@ -57,12 +58,22 @@ Design notes
   by internal traffic. ``sticky_error`` is the first failure since
   ``clear_error()`` and cannot be hidden.
 * ``temperature_k()`` and ``adc_pa5()`` return ``0xFFFF`` on any failure.
+* ``pin_mode(pin_id)`` returns mode ``0..4`` or ``0xFF`` for an absent pin;
+  ``pin_modes()`` maps all six pin names to modes (``None`` for absent) in one
+  transaction. ``volume_name()`` returns the FAT volume label or ``""``.
+* ``set_clock(y, mo, d, h, mi, s)`` / ``read_clock()`` set and read the software
+  RTC date/time (CMD ``0x0E``). It is a software RTC used for FAT file
+  timestamps; it keeps advancing once set. The module boots at
+  ``2026-11-01 00:00:00``.
 
 Diagnostics
 -----------
 
 :meth:`~qwiic_sd_expansion_py.QwiicSDExpansion.diagnostics` returns a one-page
-health report for troubleshooting. It is safe before ``begin()`` (unreadable
+health report for troubleshooting: module/protocol version, the full firmware
+banner (its extra lines appear on their own rows with no prefix), card and
+filesystem, volume name, capacity, I²C address, module clock, the current
+date/time and all six pin modes. It is safe before ``begin()`` (unreadable
 fields show as ``n/a``) and does not change ``last_error``.
 
 .. code-block:: python
@@ -110,8 +121,8 @@ Blocking behavior
 Most high-level methods are **synchronous**: they poll the module's STATUS
 frame with a short ``delay()`` until the operation completes or a timeout
 expires. The I²C bus stays protocol-responsive, but your sketch/application is
-blocked for the duration — plan for watchdogs, real-time loops, cooperative
-schedulers and ESP32 tasks.
+blocked for the duration — plan for real-time loops, cooperative
+schedulers and multitasking applications.
 
 Timeouts scale up on slow buses and are capped at 120 s by the host.
 ``begin()`` takes ~1.5 s; ``openWrite()``/``openRead()`` may retry up to six

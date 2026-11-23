@@ -135,7 +135,7 @@ microSDexp = qwiic_sd_expansion_py.QwiicSDExpansion()
 if not microSDexp.begin():
     raise SystemExit("microSD expansion not found")
 
-print(microSDexp.version())                 # e.g. "<version>"
+print(microSDexp.version())                 # full 3-line firmware banner
 
 f = microSDexp.open("HELLO.TXT", "w")
 f.write(b"HELLO-WORLD")
@@ -149,8 +149,9 @@ r.close()
 Use `QwiicSDExpansion(address=0x6C)` for a re-addressed module, or
 `QwiicSDExpansion(i2c_driver=bus)` to reuse a bus driver you already created.
 
-The version command also reports the measured clock, exposed via
-`firmware_clock_hz()`.
+`version()` returns the whole 3-line firmware banner (version, product name and
+copyright line). The measured CPU clock is reported by a separate command: use
+`module_clock_hz()`; `firmware_clock_hz()` remains as a deprecated alias.
 
 ---
 
@@ -195,9 +196,16 @@ up to 259 characters. `valid_path()` length-gates a path without bus traffic.
 ### Card, version, and diagnostics
 
 ```python
-print(microSDexp.version())
-print(microSDexp.firmware_banner())
-print(microSDexp.firmware_clock_hz())
+from qwiic_sd_expansion_py import MICROSDEXP_PIN_PA5
+
+print(microSDexp.version())             # full 3-line banner, newlines kept
+print(microSDexp.firmware_banner())     # the same CMD 0x0F answer
+print(microSDexp.module_clock_hz())     # measured CPU Hz (CMD 0x1B)
+print(microSDexp.firmware_clock_hz())   # deprecated alias of the above
+print(microSDexp.read_clock())          # (year, month, day, hour, minute, second) or None
+print(microSDexp.volume_name())         # FAT volume label, "" if none (CMD 0x1F)
+print(microSDexp.pin_mode(MICROSDEXP_PIN_PA5))  # 0..4, 0xFF if pin absent
+print(microSDexp.pin_modes())           # PA5/PB2/PB3/PA0/PA1/PA4 -> mode or None
 print(microSDexp.temperature_k())       # whole kelvin; 0xFFFF on error
 print(microSDexp.adc_pa5())              # 0xFFFF on error/unavailable
 info = microSDexp.card_info()
@@ -205,11 +213,21 @@ print(info.mounted, info.fat_type, info.sck_hz)
 st = microSDexp.read_status()            # raw 12-byte StatusFrame
 ```
 
+`pin_mode(pin_id)` takes a logical pin ID (`PA5 = 5`, `PB2 = 2`, `PB3 = 3`,
+`PA0 = 0`, `PA1 = 1`, `PA4 = 4`) and returns mode `0` DIGITAL_OUTPUT,
+`1` PWM_OUTPUT, `2` DIGITAL_INPUT, `3` INPUT_PULLUP or `4` ANALOG_INPUT;
+`0xFF` means the pin is not present on the board. `pin_modes()` reads all six
+in one transaction and reports absent pins as `None`.
+
+`read_clock()` returns the module's software RTC date/time as
+`(year, month, day, hour, minute, second)`, or `None` on a failed read. It is the
+same six bytes `set_clock()` writes (see "Housekeeping and errors" below).
+
 `card_present()` returns `True` while a card is inserted — use it as a guard
 before writing, or to drive your own logic. The module also NACKs card commands
 while no card is inserted.
 
-`card_info().fat_type` uses SdFat values: `0` unmounted, `12`/`16`/`32`/`64`.
+`card_info().fat_type` uses filesystem type values: `0` unmounted, `12`/`16`/`32`/`64`.
 `temperature_k()` returns whole kelvin (2-byte LE, rounded to integer K), not an ADC
 count; subtract 273.15 for °C. Both `temperature_k()` and `adc_pa5()` return
 `0xFFFF` on any failure (bus error, short read, or unavailable ADC channel).
@@ -246,7 +264,9 @@ The workspace is 256 bytes ⇒ at most 85 pixels. For custom timing use
 ### Housekeeping and errors
 
 ```python
-microSDexp.set_clock_time(2026, 11, 18, 12, 0, 0)
+microSDexp.set_clock(2026, 11, 22, 14, 30, 0)  # software RTC for FAT file timestamps; keeps advancing once set
+print(microSDexp.read_clock())                 # (2026, 11, 22, 14, 30, 0)
+microSDexp.set_clock_time(26, 11, 18, 12, 0, 0)  # legacy raw-byte writer
 microSDexp.change_address(0x6C)          # re-address the module (persist with save_pin_mode)
 microSDexp.reboot()
 microSDexp.format(0)                     # DESTRUCTIVE; 0 = automatic, 1 = force FAT
@@ -257,11 +277,20 @@ if microSDexp.sticky_error != 0: ...   # fault since clear_error()
 microSDexp.clear_error()              # start a fresh error window
 ```
 
+`set_clock(year, month, day, hour, minute, second)` takes a full year (2000–2255)
+and converts it to the one-byte `year - 2000` offset on the wire; invalid fields
+are rejected with `last_error = INVALID` and no I²C traffic. `read_clock()` reads
+the same six bytes back and restores the full year. The clock is a software RTC
+used for FAT file timestamps; it keeps advancing once set, so set it at startup
+from your own time source. On boot the module defaults to
+`2026-11-01 00:00:00`. `set_clock_time()` is the older raw-byte writer (it sends
+its arguments verbatim); prefer `set_clock()`.
+
 `last_error` is the result of the *most recent* call and may be overwritten by
 internal calls (for example, a `list_dir()` drain). Use `sticky_error` for the
 first failure since `clear_error()` when you need an error that internal traffic
-cannot hide. `version()` returns `""` with `INVALID` when the banner cannot be
-parsed in the available data.
+cannot hide. `version()` returns `""` when the module does not answer;
+`pin_mode()` returns `0xFF` and `pin_modes()` returns `{}` on a failed read.
 
 | Value | Meaning |
 |---|---|
@@ -319,6 +348,7 @@ throughput collapses in both directions, `reboot()` restores full speed.
 | `ex7_config_save_load.py` | Checked queries and staged settings updates |
 | `ex8_dual_module_mirror.py` | Two modules, one bus, `sticky_error` failover |
 | `ex9_threshold_bitbang_alert.py` | CSV logging + module-side strobe alert |
+| `set_clock.py` | Set the software RTC date/time, then read it back and report |
 
 ---
 
@@ -332,7 +362,9 @@ python -m unittest discover -s tests -v
 ```
 
 It covers Qwiic metadata, discovery, address scanning, write/read round trips,
-chunk limits, append, directories and queries, card info and version, pin-mode
+chunk limits, append, directories and queries, card info and the version banner,
+module clock, software RTC date/time reads and writes (including range checks and
+short frames), pin-mode reads, volume name, diagnostics layout, pin-mode
 de-duplication, EEPROM save, the 85-pixel frame limit, bit-bang workspace writes,
 the raw-`busio.I2C` fast path, and the no-module path.
 
@@ -365,11 +397,11 @@ Most high-level methods are **synchronous**: they poll the module's STATUS
 frame in a `delay()` loop until the operation completes or a timeout expires.
 They do not sleep the whole time (the I²C bus stays responsive at the protocol
 level), but your sketch/application **is blocked** for the duration. Plan for
-this with watchdogs, real-time loops, cooperative schedulers and ESP32 tasks.
+this in real-time loops, cooperative schedulers and multitasking applications.
 
 Timeouts scale up on slow buses (`base × 100000 / I2C_Hz`, floor `base`, 2× below
 50 kHz) and are **capped at 120 s** by the host. `format()` is the exception: it
-uses an unscaled 300 s budget. The ESP32 gateway's `cardinfo` shows the
+uses an unscaled 300 s budget. The module's diagnostics report shows the
 configured bus clock.
 
 | Method | Typical wait | Worst case |
@@ -385,12 +417,14 @@ configured bus clock.
 | `sync()` | until bytes commit | 30 s, up to 120 s cap |
 | `close()` | sync + one op wait | ~45 s typical, up to two capped waits |
 | `format()` | destructive, long | 300 s (unscaled; not subject to the 120 s cap) |
-| `mkdir/rmdir/remove/exists/is_directory/file_size/version/firmware_banner/card_info/list_dir` | one op wait | 15 s, up to 120 s cap |
+| `mkdir/rmdir/remove/exists/is_directory/file_size/version/firmware_banner/module_clock_hz/pin_mode(s)/volume_name/card_info/list_dir` | one op wait | 15 s, up to 120 s cap |
+| `set_clock()` / `read_clock()` | one I²C transaction | no wait loops |
 | `bitbang_*()` / `show_neopixels()` / `save_pin_mode()` | one I²C transaction | module-side execution is not awaited |
 | `diagnostics()` | a few STATUS reads | no wait loops |
 
-Feed any hardware watchdog around `format()` and the open/write/sync/close
-group. If you cannot afford to block, use the non-blocking API below (no feature flag needed).
+If your host runs a supervision timer, service it around `format()` and the
+open/write/sync/close group. If you cannot afford to block, use the non-blocking
+API below (no feature flag needed).
 
 ## Checked queries (return semantics)
 
@@ -422,20 +456,32 @@ print(microSDexp.diagnostics())
 I2C microSD Expansion
 ---------------------
 Module detected:   yes
-Firmware version:  <version>
+Current Date/Time: 2026-11-01 00:00:00
 Protocol version:  2
+Firmware version:  v1.0.0
+I2C microSD Expansion
+Copyright (C) 2026 syntax1269@gmail.com
 SD card detected:  yes
 Filesystem:        FAT32
+Volume Name:       SDCARD
 Capacity:          3810.0 MiB / 3.72 GiB
 Free space:        3801.9 MiB / 3.71 GiB
 I2C address:       0x6E
 I2C speed:         n/a (host bus)
+Module Clock:      20000000 Hz
+PIN PA5:           DIGITAL_OUTPUT
+PIN PB2:           DIGITAL_OUTPUT
+PIN PB3:           DIGITAL_OUTPUT
+PIN PA0:           absent
+PIN PA1:           absent
+PIN PA4:           absent
 Communication:     OK
 ```
 
-It is safe to call before `begin()`; unreadable fields show as `n/a`. The call
-does not change `last_error`. Bus speed is owned by the Qwiic host driver, so
-it is reported as `n/a (host bus)`.
+The banner's second and third lines are printed on their own rows with no
+`Firmware version:` prefix. It is safe to call before `begin()`; unreadable
+fields show as `n/a`. The call does not change `last_error`. Bus speed is owned
+by the Qwiic host driver, so it is reported as `n/a (host bus)`.
 
 ## Non-blocking API
 
