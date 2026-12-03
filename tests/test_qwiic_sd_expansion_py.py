@@ -473,7 +473,7 @@ class TestFileApi(unittest.TestCase):
         # The module answers 0x0F with the whole 3-line banner (no clock);
         # version() returns it verbatim, minus NUL padding and trailing space.
         banner = (
-            "v1.0.0\n"
+            "v0.0.0-mock\n"
             "I2C microSD Expansion\n"
             "Copyright (C) 2026 syntax1269@gmail.com"
         )
@@ -568,7 +568,7 @@ class TestFileApi(unittest.TestCase):
                 "Module detected:   yes",
                 "Current Date/Time: 2026-11-01 00:00:00",
                 "Protocol version:  2",
-                "Firmware version:  v1.0.0",
+                "Firmware version:  v0.0.0-mock",
                 "I2C microSD Expansion",
                 "Copyright (C) 2026 syntax1269@gmail.com",
                 "SD card detected:  yes",
@@ -743,11 +743,19 @@ class TestFileApi(unittest.TestCase):
         # PA0: digital only.
         self.assertTrue(dev.set_pin_mode(MICROSDEXP_PIN_PA0, 0))
         self.assertFalse(dev.set_pin_mode(MICROSDEXP_PIN_PA0, 1))  # no PWM
+        self.assertFalse(dev.pwm_write(MICROSDEXP_PIN_PA0, 128))
         self.assertTrue(dev.write_pin(MICROSDEXP_PIN_PA0, 1))
 
-        # PA1: digital + PWM.
+        # PA1: digital + PWM. The duty byte must reach the wire unchanged.
         self.assertTrue(dev.set_pin_mode(MICROSDEXP_PIN_PA1, 1))
-        self.assertTrue(dev.write_pin(MICROSDEXP_PIN_PA1, 128))
+        self.assertTrue(dev.pwm_write(MICROSDEXP_PIN_PA1, 128))
+        self.assertEqual(
+            _bus.microSDexp.control_values[
+                mock_qwiic.protocol.MICROSDEXP_CMD_PA1_CONTROL], 128)
+        self.assertTrue(dev.write_pin(MICROSDEXP_PIN_PA1, 200))
+        self.assertEqual(
+            _bus.microSDexp.control_values[
+                mock_qwiic.protocol.MICROSDEXP_CMD_PA1_CONTROL], 200)
 
         # PA4: digital + PWM + ADC (AIN24).
         self.assertTrue(dev.set_pin_mode(MICROSDEXP_PIN_PA4, 4))
@@ -761,6 +769,22 @@ class TestFileApi(unittest.TestCase):
         _bus.microSDexp._card_present = False
         self.assertFalse(dev.card_present())
         self.assertEqual(dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.NO_CARD)
+
+
+    def test_one_shot_file_helpers(self):
+        """write_*/append_* commit and leave no open file behind."""
+        dev, bus = make_device()
+        self.assertTrue(dev.begin())
+
+        self.assertTrue(dev.write_text("T.TXT", "hello"))
+        self.assertFalse(dev._file_open)
+        self.assertIn(5, bus.microSDexp.write_payload_sizes)
+        self.assertTrue(dev.append_text("T.TXT", " more"))
+        self.assertFalse(dev._file_open)
+        self.assertTrue(dev.write_file("B.BIN", bytes([1, 2, 3])))
+        self.assertIn(3, bus.microSDexp.write_payload_sizes)
+        self.assertTrue(dev.append_file("B.BIN", bytes([4, 5])))
+        self.assertFalse(dev._file_open)
 
 
 class TestPinsAndBitBang(unittest.TestCase):

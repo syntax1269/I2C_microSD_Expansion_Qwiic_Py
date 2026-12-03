@@ -56,8 +56,9 @@ Different cores number their I²C errors differently; the libraries normalize th
 | 4 | Other bus error | `CARD_ERR` |
 | 5 | Bus timeout | `TIMEOUT` |
 
-ESP32 adds a code `4`; AVR / Pico / SAMD share the `0`–`4` range. The library
-maps them consistently so your code sees the same enum on every platform.
+Host platforms differ slightly: some report their own code `4` for a misc bus
+error, others keep to the `0`–`4` range. The driver normalizes them so your code
+sees the same enum on every platform.
 
 ## Sticky errors
 

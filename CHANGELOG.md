@@ -2,10 +2,27 @@
 
 All notable changes to the Qwiic Python driver are documented here.
 
+## [1.0.9] - 2026-11-23
+
+### Added
+
+- **Capability discovery**: `MICROSDEXP_CMD_CAPABILITIES (0x45)`, a
+  `Capabilities` value object, `capabilities()` and `supports(bit)`, with
+  CRC-16/CCITT-FALSE validation over frame bytes 0..29. A NACK from older
+  firmware reports `MicroSDExpError.UNSUPPORTED` (10) and is non-fatal in
+  `begin()`.
+
 ## [Unreleased]
 
 ### Added
 
+- **One-shot file helpers**: `write_text()` / `write_file()` create or truncate,
+  write, commit and close in one call; `append_text()` / `append_file()` append
+  atomically (no `close()` needed). Streaming API is unchanged.
+- **`pwm_write(pin, duty)`** — raw duty `0..255` for a pin already in
+  `MICROSDEXP_PIN_MODE_PWM_OUTPUT`. `write_pin()` now passes its value through
+  unchanged instead of coercing it to `0/1`, so PWM works through either method.
+  PA0 is rejected; PB3 is threshold-only. New `examples/ex10_pwm_fade.py`.
 - Wire constants and methods for the new firmware commands:
   `MICROSDEXP_CMD_MODULE_CLOCK` (`0x1B`), `MICROSDEXP_CMD_PIN_MODE_READ`
   (`0x1E`) and `MICROSDEXP_CMD_VOLUME_NAME` (`0x1F`).
@@ -40,7 +57,8 @@ All notable changes to the Qwiic Python driver are documented here.
   after `Module detected:`.
 - Refreshed the in-memory mock, tests, README, API docs and wiki protocol
   reference (new commands, bidirectional clock command and new banner format).
-  The mock now boots at `2026-11-01 00:00:00` and reports firmware `v1.0.0`.
+  The mock now boots at `2026-11-01 00:00:00` and reports a placeholder
+  banner version.
 
 ## [1.0.8] - 2026-11-20
 

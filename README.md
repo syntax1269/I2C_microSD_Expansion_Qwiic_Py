@@ -5,7 +5,7 @@
 The [I²C microSD Expansion](https://github.com/syntax1269/I2C-microSD-Expansion) module owns
 the SD card and the FAT filesystem. Your host speaks plain I²C: open files, append,
 list directories, stream data — with no FAT stack or SD driver in your code. The
-module also exposes three expansion pins and a bit-bang engine that drives
+module also exposes six expansion pins and a bit-bang engine that drives
 WS2812B strips or plays timed pin scripts on its own.
 
 `qwiic_sd_expansion_py` is the **SparkFun Qwiic Python (Qwiic_Py)** driver for that
@@ -17,7 +17,10 @@ and construct it like any other Qwiic board.
 The same API and the same `microSDexp` instance name are available in the
 [Arduino](https://github.com/syntax1269/I2C-microSD-Expansion_Arduino)
 and [CircuitPython](https://github.com/syntax1269/I2C_microSD_Expansion_CircuitPython)
-ports.
+ports. The [MicroPython](https://github.com/syntax1269/I2C_microSD_Expansion_MicroPython),
+[ESP-IDF](https://github.com/syntax1269/I2C_microSD_Expansion_ESP-IDF) and
+[Zephyr](https://github.com/syntax1269/I2C_microSD_Expansion_Zephyr) ports
+expose the same wire protocol.
 
 ---
 
@@ -39,8 +42,7 @@ committed to the card.
 
 ## Install
 
-With the Qwiic package (Raspberry Pi, Jetson, Coral, MicroPython, CircuitPython
-hosts):
+With the Qwiic package (a Raspberry Pi, or any CPython host running Blinka):
 
 ```sh
 pip install sparkfun_qwiic_i2c
@@ -159,6 +161,32 @@ copyright line). The measured CPU clock is reported by a separate command: use
 
 ### Files
 
+For a single string or buffer, use the one-shot helpers — they open the file,
+write it, wait for commit and close it for you:
+
+```python
+microSDexp.write_text("data.log", "sensor reading\n")  # create/truncate
+microSDexp.append_text("log.csv", "1,2,3\n")           # per-chunk commit
+microSDexp.append_file("raw.bin", bytes([1, 2, 3]))    # binary payload
+```
+
+Append durability is per chunk, not per call. Each chunk (32 B on the portable
+SMBus path, larger where the backend allows) is sent as its own APPEND
+operation and is committed before the next starts, so append mode needs no
+`close()`. A call that spans several chunks is **not transactional**: if the
+bus, card or power fails part-way, `append_file()` returns `False` and the
+chunks already committed stay in the file. Treat the result as a valid prefix,
+not an all-or-nothing write. Keep one record within one chunk, or add a
+length/checksum and validate on read (see `ex7_config_save_load.py`).
+
+`close()` and `sync()` are committed-data barriers: they return after the
+module reports the bytes written, so a clean restart sees them. They are **not**
+a power-failure transaction guarantee — the card may still be finishing internal
+flash work, and a cut during a directory or FAT metadata update can damage the
+filesystem. Stage and checksum settings that must survive an unclean cut.
+
+For streaming, use the file object or the explicit API:
+
 ```python
 with microSDexp.open("data.log", "w") as f:    # create/truncate
     f.write(b"sensor reading\n")
@@ -173,6 +201,9 @@ microSDexp.open_write("x.bin")
 microSDexp.open_read("x.bin")
 microSDexp.open_append("log.csv")
 ```
+
+An append handle needs no `close()` — each chunk is committed and closed on
+the module as it is sent.
 
 ### Directories and queries
 
@@ -218,6 +249,20 @@ st = microSDexp.read_status()            # raw 12-byte StatusFrame
 `1` PWM_OUTPUT, `2` DIGITAL_INPUT, `3` INPUT_PULLUP or `4` ANALOG_INPUT;
 `0xFF` means the pin is not present on the board. `pin_modes()` reads all six
 in one transaction and reports absent pins as `None`.
+
+For PWM, select mode `1` on a PWM-capable pin and send a duty of `0..255`:
+
+```python
+from qwiic_sd_expansion_py import (
+    MICROSDEXP_PIN_PA1, MICROSDEXP_PIN_MODE_PWM_OUTPUT,
+)
+microSDexp.set_pin_mode(MICROSDEXP_PIN_PA1, MICROSDEXP_PIN_MODE_PWM_OUTPUT)
+microSDexp.pwm_write(MICROSDEXP_PIN_PA1, 128)   # ~50% duty
+```
+
+PA0 is digital-only; PB3 is a threshold output rather than true PWM. PA1/PA4
+PWM depends on the expansion header fitted to your board — confirm the mode
+with `pin_mode()` before you rely on it.
 
 `read_clock()` returns the module's software RTC date/time as
 `(year, month, day, hour, minute, second)`, or `None` on a failed read. It is the
@@ -326,11 +371,11 @@ with a repeated START.
   rebuilding boxed Python lists per call, falling back to portable calls on
   every other backend.
 
-Typical throughput at a 1 MHz bus with the fast path is about **44 KiB/s write /
-38 KiB/s read** on files from 128 KiB to 3 MiB, byte-identical round trips. The
-portable 32-byte fallback reaches about 20 KiB/s. Note that the first file after
-a module reset is slower while the card re-trains; time later files. If
-throughput collapses in both directions, `reboot()` restores full speed.
+At a 1 MHz bus a healthy setup sustains roughly **40 KiB/s write and 35 KiB/s
+read** across files from 128 KiB to 3 MiB. The portable 32-byte fallback settles
+around 20 KiB/s. The first file after a module reset can be slower while the
+card re-trains. If throughput collapses in both directions, `reboot()` restores
+full speed.
 
 ---
 
@@ -348,6 +393,8 @@ throughput collapses in both directions, `reboot()` restores full speed.
 | `ex7_config_save_load.py` | Checked queries and staged settings updates |
 | `ex8_dual_module_mirror.py` | Two modules, one bus, `sticky_error` failover |
 | `ex9_threshold_bitbang_alert.py` | CSV logging + module-side strobe alert |
+| `ex10_pwm_fade.py` | Fade an LED from an expansion pin with module-side PWM |
+| `ex11_one_shot_files.py` | One-shot write/append helpers, no manual close |
 | `set_clock.py` | Set the software RTC date/time, then read it back and report |
 
 ---
@@ -394,10 +441,10 @@ and its workaround, see
 ## Blocking behavior (important)
 
 Most high-level methods are **synchronous**: they poll the module's STATUS
-frame in a `delay()` loop until the operation completes or a timeout expires.
-They do not sleep the whole time (the I²C bus stays responsive at the protocol
-level), but your sketch/application **is blocked** for the duration. Plan for
-this in real-time loops, cooperative schedulers and multitasking applications.
+frame in a short sleep loop until the operation completes or a timeout expires.
+The bus stays responsive at the protocol level, but your application **is
+blocked** for the duration. Plan for this in real-time loops, cooperative
+schedulers and threaded applications.
 
 Timeouts scale up on slow buses (`base × 100000 / I2C_Hz`, floor `base`, 2× below
 50 kHz) and are **capped at 120 s** by the host. `format()` is the exception: it
@@ -458,7 +505,7 @@ I2C microSD Expansion
 Module detected:   yes
 Current Date/Time: 2026-11-01 00:00:00
 Protocol version:  2
-Firmware version:  v1.0.0
+Firmware version:  v<version>
 I2C microSD Expansion
 Copyright (C) 2026 syntax1269@gmail.com
 SD card detected:  yes
@@ -528,6 +575,10 @@ remain available and unchanged. See `ex5_nonblocking_write.py`.
 Full API documentation is published at https://i2c-microsd-expansion-qwiic-py.readthedocs.io/ and can be built locally with `Sphinx <https://www.sphinx-doc.org/>`_ from `docs/`.
 
 ---
+
+## Ownership
+
+This port is owned and maintained solely by [syntax1269](https://github.com/syntax1269).
 
 ## License
 

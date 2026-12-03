@@ -43,8 +43,8 @@ card -- create, append, list, and stream files -- without running a FAT stack,
 SPI driver, or level shifter on your host. The module owns the card; your code
 speaks plain I2C.
 
-The same board exposes three spare expansion pins (PA5, PB2, PB3) for digital
-output and one ADC input, plus a module-side bit-bang engine that drives a
+The module also exposes six expansion pins: digital I/O on all six, PWM on five
+of them, and ADC input on PA5/PA4. A module-side bit-bang engine drives a
 WS2812B strip or plays a timed token script with no host involvement at all.
 
 This package can be used with the overall `SparkFun Qwiic Python Package
@@ -108,7 +108,8 @@ _DEFAULT_ADDRESS = 0x6E
 _AVAILABLE_I2C_ADDRESS = [_DEFAULT_ADDRESS, 0x6A, 0x6B, 0x6C, 0x6D, 0x6F]
 
 #===============================================================================
-# Wire protocol (byte-for-byte mirror of protocol.h in the Arduino library)
+# Wire protocol. The same constants on every host port and every hardware
+# revision; see wiki/Protocol-Reference.md for the command table.
 
 # ---- Legacy command family (0x01-0x0B, 0x0E) ----
 MICROSDEXP_CMD_FILENAME = 0x01  # write: filename bytes; STOP stores path
@@ -155,6 +156,10 @@ MICROSDEXP_CMD_PA1_CONTROL = 0x36
 MICROSDEXP_CMD_PA4_SET_MODE = 0x37
 MICROSDEXP_CMD_PA4_CONTROL = 0x38
 
+# Pin modes accepted by SET_MODE / reported by PIN_MODE_READ (0x1E).
+MICROSDEXP_PIN_MODE_DIGITAL_OUTPUT = 0
+MICROSDEXP_PIN_MODE_PWM_OUTPUT = 1
+
 # ---- Async protocol (rev 2) ----
 MICROSDEXP_CMD_STATUS = 0x20  # read: 12-byte status frame
 MICROSDEXP_CMD_OPEN_WRITE = 0x21  # write: filename bytes; STOP enqueues OPEN (truncate)
@@ -170,6 +175,7 @@ MICROSDEXP_CMD_BITBANG_EXECUTE = 0x2D
 MICROSDEXP_CMD_BITBANG_CLEAR = 0x2E
 MICROSDEXP_CMD_REBOOT = 0x2F  # write: reboot module
 MICROSDEXP_CMD_CARD_PRESENT = 0x39  # read: 1 byte, 1 = card inserted
+MICROSDEXP_CMD_CAPABILITIES = 0x45  # read: 32-byte capability frame
 
 # ---- Module expansion pin IDs (bit-bang and pin control) ----
 MICROSDEXP_PIN_PA0 = 0
@@ -231,10 +237,10 @@ LIST_END = 0xFF
 CHUNK_BYTES = 32
 # The firmware accepts one 128 B RX block per WRITE transaction.
 WRITE_CHUNK_MAX = 128
-# Bytes requested per READ drain. The firmware stages up to 256 B across both
-# module TX buffers, so 256 empties the stream in one transaction (measured
-# 32.3 KiB/s at 1 MHz versus 24.7 for 128 B); a port that caps a single read
-# lower is handled by an automatic fallback to 32 B inside read().
+# Bytes requested per READ drain. The module stages up to 256 B across both
+# TX buffers, so 256 empties the stream in one transaction and keeps the
+# number of STATUS polls down; a port that caps a single read lower is handled
+# by an automatic fallback to 32 B inside read().
 READ_CHUNK_BYTES = 256
 
 POLL_MS = 10
@@ -242,8 +248,8 @@ FLOW_POLL_MS = 2
 
 OP_TIMEOUT_MS = 15000
 COMMIT_TIMEOUT_MS = 30000
-# A full FAT rebuild is not an ordinary op: a 7.4 GB card takes ~52 s on the
-# device, so format() waits on its own budget instead of OP_TIMEOUT_MS.
+# A full FAT rebuild is not an ordinary op: it can take tens of seconds on a
+# large card, so format() waits on its own budget instead of OP_TIMEOUT_MS.
 FORMAT_TIMEOUT_MS = 300000
 
 # 0x0F answers with a fixed 112 B NUL-terminated buffer holding a 3-line
@@ -273,8 +279,8 @@ def _auto_write_chunk():
 
     The module publishes one 128 B RX block per WRITE transaction, so 128 is
     the ceiling. A 32 B chunk costs four transactions per block, and each
-    transaction carries a fixed turnaround (~1.3 ms on CircuitPython at 1 MHz,
-    about the wire time of a block), which caps the link near 20 KiB/s.
+    transaction carries a fixed turnaround (about the wire time of a block),
+    which caps the link far below the 128 B path.
     CircuitPython's ``busio.I2C`` has no SMBus 32 B limit, so start there at
     the full block. Everywhere else stay at the always-safe ``CHUNK_BYTES``;
     ``set_write_chunk_bytes()`` overrides either choice.
@@ -308,6 +314,37 @@ class MicroSDExpError(object):
     OVERFLOW = 7
     TIMEOUT = 8
     NO_CARD = 9
+    UNSUPPORTED = 10  # module does not implement this command
+
+
+def _caps_crc16(data):
+    """CRC-16/CCITT-FALSE over capability frame bytes 0..29."""
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+class Capabilities(object):
+    """Parsed capability frame; fields come from bytes 0..29, CRC from 30..31."""
+
+    def __init__(self, b):
+        self.rev = b[0]
+        self.fw_major = b[1]
+        self.fw_minor = b[2]
+        self.fw_patch = b[3]
+        self.features_a = (b[4] | (b[5] << 8) | (b[6] << 16) | (b[7] << 24))
+        self.features_b = (b[8] | (b[9] << 8) | (b[10] << 16) | (b[11] << 24))
+        self.max_path = b[12] | (b[13] << 8)
+        self.rx_block_bytes = b[14] | (b[15] << 8)
+        self.tx_block_bytes = b[16] | (b[17] << 8)
+        self.expansion_pin_count = b[18]
+        self.card_detect_present = b[19]
+        self.max_open_files = b[20]
+        self.current_storage_mode = b[21]
+        self.max_file_name = b[22]
 
 
 class _ErrorSlot:
@@ -452,6 +489,11 @@ _PIN_MODE_NAMES = (
     "INPUT_PULLUP",
     "ANALOG_INPUT",
 )
+# PWM-capable pins. PA0 is digital-only; PB3 is threshold-only (documented).
+_PWM_PINS = frozenset((
+    MICROSDEXP_PIN_PA5, MICROSDEXP_PIN_PB2, MICROSDEXP_PIN_PB3,
+    MICROSDEXP_PIN_PA1, MICROSDEXP_PIN_PA4,
+))
 
 
 def _le16(b, off):
@@ -478,7 +520,10 @@ class QwiicSDExpansion(object):
                         If not provided, the default address is used.
     :param i2c_driver:    An existing i2c driver object. If not
                         provided a driver object is created.
-    :param scl_hz:        The I2C clock, used for timeout scaling only.
+    :param scl_hz:        The I2C clock, used for timeout scaling only. The
+                        clock belongs to the controller/driver, not to this
+                        module: the library never changes it. Keep this equal
+                        to the rate your driver is configured for.
     :param poll_ms:       STATUS poll pause while waiting for an operation.
     :param flow_poll_ms:  rxFree re-check pause while write-blocked.
 
@@ -528,6 +573,8 @@ class QwiicSDExpansion(object):
         self._flow_poll_ms = flow_poll_ms
         self._write_chunk = _auto_write_chunk()
         self._read_chunk = READ_CHUNK_BYTES
+        self._caps = None
+        self._caps_ok = False
         # CircuitPython's qwiic_i2c backend exposes the underlying busio.I2C
         # object. Its writeBlock()/writeReadBlock() rebuild boxed lists per
         # call (bytes([cmd] + value) and list(buffer)), which costs more than
@@ -609,8 +656,11 @@ class QwiicSDExpansion(object):
         :rtype: bool
         """
         self.reset_async_state()  # a re-begin follows a power cycle / reconnect
+        self._caps_ok = False     # a power cycle invalidates the cache
         if self.read_status() is not None:
             self._last_error = MicroSDExpError.OK
+            self._query_capabilities()  # NACK on old firmware is non-fatal
+            self.clear_error()  # the optional probe must not leave a sticky error
             return True
 
         saved = self.address
@@ -620,11 +670,44 @@ class QwiicSDExpansion(object):
             self.address = addr
             if self.read_status() is not None:
                 self._last_error = MicroSDExpError.OK
+                saved = self._last_error
+                self._query_capabilities()  # NACK on old firmware is non-fatal
+                self._last_error = saved
                 return True
 
         self.address = saved
         self._last_error = MicroSDExpError.NO_MODULE
         return False
+
+    def _query_capabilities(self):
+        """Read and validate the 32-byte capability frame; cache it on success."""
+        b = self._read(MICROSDEXP_CMD_CAPABILITIES, 32)
+        if b is None or len(b) < 32:
+            self._last_error = MicroSDExpError.UNSUPPORTED
+            return False
+        crc = _caps_crc16(b[:30])
+        wire_crc = b[30] | (b[31] << 8)
+        if b[0] != 2 or crc != wire_crc or b[21] > 1 or b[22] == 0:
+            self._last_error = MicroSDExpError.INVALID
+            return False
+        self._caps = Capabilities(b)
+        self._caps_ok = True
+        self._last_error = MicroSDExpError.OK
+        return True
+
+    def capabilities(self):
+        """Return the cached ``Capabilities``, querying the module if needed."""
+        if not self._caps_ok and not self._query_capabilities():
+            return None
+        return self._caps
+
+    def supports(self, bit):
+        """True if a capability bit is set (bit < 1<<16: bitmap A, else B)."""
+        if not self._caps_ok and not self._query_capabilities():
+            return False
+        if bit < 0x10000:
+            return bool(self._caps.features_a & bit)
+        return bool(self._caps.features_b & (bit >> 16))
 
     def set_address(self, address):
         """
@@ -1761,8 +1844,9 @@ class QwiicSDExpansion(object):
         """
         Open a file for append.
 
-        There is no module OPEN for append: each write() is one atomic APPEND
-        transaction (FILENAME + APPEND_FILE + payload).
+        There is no module OPEN for append: each chunk of write() is one APPEND
+        transaction (FILENAME + APPEND_FILE + payload), committed before the
+        next chunk. A multi-chunk write is not a transaction.
 
         :param path: File path on the card
         :type path: str
@@ -2071,6 +2155,46 @@ class QwiicSDExpansion(object):
         self._last_error = MicroSDExpError.OK
         return ok
 
+    # ---- One-shot file helpers -----------------------------------------------
+    def write_file(self, path, data):
+        """Create/truncate, write, commit and close in one call.
+
+        :param path: File path on the card
+        :param data: bytes-like payload
+        :return: `True` on success
+        :rtype: bool
+        """
+        if not self.open_write(path):
+            return False
+        data = bytes(bytearray(data)) if data else b""
+        if data and self.write(data) != len(data):
+            self.close()
+            return False
+        return self.close()
+
+    def write_text(self, path, text):
+        """One-shot write of a NUL-terminated string (no length argument)."""
+        return self.write_file(path, text.encode("utf-8") if isinstance(text, str) else bytes(text))
+
+    def append_file(self, path, data):
+        """Append bytes in committed chunks (not a whole-call transaction).
+
+        Each chunk is committed and closed independently, so no ``close()``
+        is needed. A failure part-way leaves the earlier chunks in the file
+        and returns ``False``.
+        """
+        if not self.open_append(path):
+            return False
+        data = bytes(bytearray(data)) if data else b""
+        if data and self.write(data) != len(data):
+            self.close()
+            return False
+        return self.close()
+
+    def append_text(self, path, text):
+        """One-shot append of a string (no length argument)."""
+        return self.append_file(path, text.encode("utf-8") if isinstance(text, str) else bytes(text))
+
     def open(self, path, mode="r"):
         """
         ``open(path, "r"|"w"|"a")`` -> a MicroSDExpFile handle, or None.
@@ -2141,11 +2265,15 @@ class QwiicSDExpansion(object):
 
     def write_pin(self, pin, value):
         """
-        Drive an output-mode expansion pin high (1) or low (0).
+        Drive an output-mode expansion pin.
 
-        :param pin: MICROSDEXP_PIN_PA5 / MICROSDEXP_PIN_PB2 / MICROSDEXP_PIN_PB3
+        In digital-output mode, zero is low and any nonzero value is high.
+        In PWM mode the same byte is the duty (``0..255``); use
+        :meth:`pwm_write` for that so the pin's capability is checked.
+
+        :param pin: a MICROSDEXP_PIN_* logical pin ID
         :type pin: int
-        :param value: 1 = high, 0 = low
+        :param value: 0 = low (or 0% duty), nonzero = high (or that duty)
         :type value: int
         :return: `True` on success
         :rtype: bool
@@ -2154,7 +2282,29 @@ class QwiicSDExpansion(object):
         if cmd is None:
             self._last_error = MicroSDExpError.INVALID
             return False
-        return self._write(bytes([cmd, 1 if value else 0]))
+        return self._write(bytes([cmd, value & 0xFF]))
+
+    def pwm_write(self, pin, duty):
+        """
+        Set the PWM duty of a pin already in PWM mode.
+
+        Call ``set_pin_mode(pin, MICROSDEXP_PIN_MODE_PWM_OUTPUT)`` first. PA0
+        has no PWM; PB3 produces a threshold output rather than true PWM.
+        PA1/PA4 PWM depends on the expansion header fitted to your board;
+        confirm the mode with ``pin_mode()`` before relying on it.
+
+        :param pin: a PWM-capable MICROSDEXP_PIN_* logical pin ID
+        :type pin: int
+        :param duty: 0..255 (0 = off, 255 = full)
+        :type duty: int
+        :return: `True` on success
+        :rtype: bool
+        """
+        if pin not in _PWM_PINS or not (0 <= duty <= 255):
+            self._last_error = MicroSDExpError.INVALID
+            return False
+        cmd = _PIN_CONTROL_CMD[pin]
+        return self._write(bytes([cmd, duty]))
 
     def bitbang_set_mode(self, pin):
         """

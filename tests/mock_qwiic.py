@@ -63,7 +63,7 @@ class MockMicroSDExp(object):
         # The module answers 0x0F with a 3-line, NUL-terminated banner that
         # carries no clock. Tests override this to exercise other shapes.
         self._version = (
-            b"v1.0.0\n"
+            b"v0.0.0-mock\n"
             b"I2C microSD Expansion\n"
             b"Copyright (C) 2026 syntax1269@gmail.com\n"
         )
@@ -88,6 +88,7 @@ class MockMicroSDExp(object):
         self._bb_profile = 0
         # Introspection for the tests.
         self.transactions = 0
+        self.control_values = {}  # control command -> last raw byte
         self.largest_write_payload = 0
         self.write_payload_sizes = []
         self.status_reads = 0
@@ -224,6 +225,7 @@ class MockMicroSDExp(object):
             }[cmd]
             if mode >= 2:
                 raise OSError(3, "NACK control in input mode")
+            self.control_values[cmd] = data[0] if data else 0
             return
         if cmd == protocol.MICROSDEXP_CMD_I2C_SET_ADDR:
             if not data or data[0] not in (0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x6F):

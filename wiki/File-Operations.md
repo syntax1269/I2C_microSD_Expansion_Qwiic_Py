@@ -25,7 +25,10 @@ st = wait_done(prev_opdone)        # poll STATUS until opDone advances
 assert st.state == 5 and st.error == 0   # COMPLETE
 ```
 
-For an append instead of a truncate, use `0x04` (`APPEND_FILE`).
+For an append instead of a truncate, use `0x04` (`APPEND_FILE`). Each APPEND
+transaction is committed independently, so appending a buffer larger than one
+transaction takes several of them; if one fails, the earlier ones stay in the
+file. The append is not a transaction across the whole buffer.
 
 The data is committed to the card by the time the operation reports COMPLETE, so
 no explicit close is needed. Keep each transaction within your platform's
@@ -83,7 +86,10 @@ if st.state == 6 or st.error == 3:  fail(st)      # card error
 ```
 
 `STATUS.result` is a sticky, cumulative byte counter — read it after the writes,
-not before. This is what makes `close()` safe on sudden power loss.
+not before. It is the module's committed-data point: a clean restart sees those
+bytes. It does not guarantee that the card finished its internal flash work, or
+that a cut during a FAT/directory metadata update left the filesystem
+consistent.
 
 ### Step 3 — close
 

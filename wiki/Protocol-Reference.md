@@ -1,10 +1,15 @@
 # Wire Protocol Reference
 
+<!-- Authoritative copy. Synced to each port's wiki/Protocol-Reference.md by
+     scripts/sync_protocol.py. Do not edit a port copy directly. -->
+
+**Protocol revision:** 2
+
 This page is the authoritative reference for communicating with the I²C microSD
-Expansion module **directly**, without any of the host libraries. Everything on
-this page applies equally to the Arduino, CircuitPython, and Qwiic Python ports —
-the module speaks one protocol, and each library is just a convenient wrapper
-around it.
+Expansion module **directly**, without any host library. Everything here applies
+to every port — Arduino, CircuitPython, Qwiic Python, MicroPython, ESP-IDF and
+Zephyr — because the module speaks one protocol and each library is a
+convenient wrapper around it.
 
 If you are using a library, you can skip this page. If you want to write your own
 driver, this is where to start.
@@ -163,7 +168,7 @@ and PA4 adds PWM and ADC.
 | `0x2D` | `BITBANG_EXECUTE` | W | 1 B profile: `1` = NeoPixel, `2` = script |
 | `0x2E` | `BITBANG_CLEAR` | W | No payload; zero workspace + length mark |
 
-Pin IDs are the **MCU port numbers** (`PA5 = 5`, `PB2 = 2`, `PB3 = 3`), not the
+Pin IDs are the **module port numbers** (`PA5 = 5`, `PB2 = 2`, `PB3 = 3`), not the
 connector pin positions. `BITBANG_SET_MODE` selects the data pin but does **not**
 set its direction — use the `SET_MODE` commands (`0x10`/`0x12`/`0x14`) with mode
 `0` for that.
@@ -220,7 +225,8 @@ set its direction — use the `SET_MODE` commands (`0x10`/`0x12`/`0x14`) with mo
 > For a write, `result` is the cumulative byte count committed to the card —
 > wait until `result >= baseline + bytes_written` before declaring success.
 
-See [Status and Polling](Status-and-Polling.md) for the complete algorithm.
+Those two rules are the complete completion algorithm: wait for `opDone` to
+advance, then read `result`.
 
 ## 4. Little-endian convention
 
@@ -281,15 +287,15 @@ The module answers with a fixed 112-byte, NUL-terminated buffer holding a
 **3-line banner with no clock**:
 
 ```
-v1.0.0
+v<version>
 I2C microSD Expansion
 Copyright (C) 2026 syntax1269@gmail.com
 ```
 
 Read up to the first NUL, strip trailing whitespace and keep the internal
 newlines. There is no clock line and no token to scan for: the whole banner is
-the answer. The Qwiic Python driver returns it from `version()` (and from
-`firmware_banner()`).
+the answer. Each host library exposes it through its version or information
+call.
 
 ### CLOCK (`0x0E`) — software RTC date/time / RTC
 
@@ -303,20 +309,16 @@ defaults to `2026-11-01 00:00:00`, i.e. `[26, 11, 1, 0, 0, 0]` on the wire. The
 year byte is an offset from 2000, so the representable range is 2000–2255.
 Reading returns the same six bytes in the same order.
 
-The command is bidirectional. The Qwiic Python driver exposes it as
-`set_clock(year, month, day, hour, minute, second)` (validates the fields,
-converts the full year to `year - 2000`, and reports `INVALID` without bus
-traffic on bad input) and `read_clock()` (returns a
-`(year, month, day, hour, minute, second)` tuple, or `None` with `INVALID` on a
-short frame). `diagnostics()` prints the value as `Current Date/Time:
-YYYY-MM-DD HH:MM:SS`, or `n/a` when the read fails.
+The command is bidirectional. Host libraries validate the fields locally,
+convert the full year to `year - 2000`, and reject out-of-range values without
+bus traffic. A read helper returns the six fields; a short reply is an invalid
+frame.
 
 ### MODULE_CLOCK (`0x1B`)
 
 `R addr [0x1B] -> 4 bytes` little-endian measured CPU frequency in Hz, e.g.
 `20000000`. The clock used to be the first line of the banner; it now has its
-own command. The Qwiic Python driver reads it with `module_clock_hz()`;
-`firmware_clock_hz()` is a deprecated alias.
+own command. This is the measured CPU frequency, not the calendar RTC.
 
 ### PIN_MODE_READ (`0x1E`)
 
@@ -333,15 +335,13 @@ own command. The Qwiic Python driver reads it with `module_clock_hz()`;
 
 Each byte holds the configured mode: `0` DIGITAL_OUTPUT, `1` PWM_OUTPUT,
 `2` DIGITAL_INPUT, `3` INPUT_PULLUP, `4` ANALOG_INPUT. `0xFF` means the pin is
-**not present on the board**. In Qwiic Python, `pin_mode(pin_id)` returns one
-byte (or `0xFF` for an absent pin/invalid ID) from a single read;
-`pin_modes()` reads once and maps each name to a mode or `None` for absent.
+**not present on the board**. Host libraries expose either a single-pin query or
+a six-byte read; absent pins still read as `0xFF`.
 
 ### VOLUME_NAME (`0x1F`)
 
 `R addr [0x1F] -> 16 bytes`, a NUL-terminated FAT volume label (11 characters
-max). An all-zero buffer means no label. Qwiic Python's `volume_name()` returns
-the label, or `""` when none is set.
+max). An all-zero buffer means no label.
 
 ## 8. Timeout scaling
 
@@ -364,11 +364,4 @@ Paths are passed to the module's filesystem layer: case-insensitive 8.3 comparis
 a directory, and long filenames up to 259 characters. Validate path length in
 the host before sending; overlong paths are rejected before any I²C traffic.
 
-## See also
 
-- [Direct I²C Guide](Direct-I2C-Guide.md) — transaction recipes
-- [File Operations](File-Operations.md) — raw read/write/close sequences
-- [Status and Polling](Status-and-Polling.md) — the completion algorithm
-- [Expansion Pins](Expansion-Pins.md)
-- [Bit-Bang Engine](Bit-Bang-Engine.md)
-- [Error Codes](Error-Codes.md)

@@ -5,9 +5,14 @@ Everything below lives in the single module `qwiic_sd_expansion_py`.
 ## `QwiicSDExpansion(address=0x6E, i2c_driver=None, scl_hz=400000, poll_ms=10, flow_poll_ms=2)`
 
 Create a module instance. An address outside the module's range falls back to
-`0x6E`. `scl_hz` only feeds timeout scaling. `i2c_driver` is a `qwiic_i2c`
-driver; when omitted, `qwiic_i2c.getI2CDriver()` is used. The alias
-`QwiicSdExpansionPy` is provided for the Qwiic loader's derived class name.
+`0x6E`. `i2c_driver` is a `qwiic_i2c` driver; when omitted,
+`qwiic_i2c.getI2CDriver()` is used. The alias `QwiicSdExpansionPy` is provided
+for the Qwiic loader's derived class name.
+
+The I²C clock is a property of the controller, not of a module: the library
+never changes it. `scl_hz` only feeds timeout scaling, so keep it equal to the
+rate your driver is configured for. Several modules on one driver share that
+rate; there is no per-module bus speed.
 
 ### Qwiic contract
 
@@ -31,6 +36,8 @@ driver; when omitted, `qwiic_i2c.getI2CDriver()` is used. The alias
 | `last_error` / `sticky_error` / `clear_error()` | Last result / first failure since clear / reset both |
 | `file_open` | `True` while a file is open |
 | `read_status()` | Raw 12-byte `StatusFrame` |
+| `capabilities()` | Parsed capability frame (CRC-checked), or `None` if unsupported/unreadable |
+| `supports(bit)` | `True` if the module advertises that feature bit |
 | `version()` | Whole 3-line firmware banner (NUL padding stripped, internal newlines kept) |
 | `firmware_banner()` | Full CMD `0x0F` answer |
 | `module_clock_hz()` | Measured CPU Hz (CMD `0x1B`, 4 B LE) |
@@ -54,14 +61,31 @@ driver; when omitted, `qwiic_i2c.getI2CDriver()` is used. The alias
 `list_dir(path, max_entries=64)`, `mkdir`, `rmdir`, `remove`, `exists`,
 `file_size`, `is_directory`, `valid_path`.
 
+### One-shot file helpers
+
+`write_text(path, text)` / `write_file(path, data)` create or truncate, write,
+wait for commit and close in one call. `append_text(path, text)` /
+`append_file(path, data)` append in chunks (32 B on the portable SMBus path,
+larger where the backend allows); each chunk is committed and closed on the
+module before the next starts, so no `close()` is needed. That is **not** a
+transaction for the whole call: a multi-chunk append that fails leaves the
+earlier chunks in the file and returns `False`. Keep one record within a chunk,
+or add a length/checksum and validate on read. The text forms take a string and
+need no length argument. Use the streaming API for large files.
+
 ### Pins and bit-bang
 
-`set_pin_mode(pin, mode)`, `write_pin(pin, value)`, `save_pin_mode()`,
-`pin_mode(pin_id)` (mode `0..4`, `0xFF` if absent) and `pin_modes()` (names
-`PA5/PB2/PB3/PA0/PA1/PA4` -> mode or `None` for absent) — both from one CMD
-`0x1E` read. Modes are `DIGITAL_OUTPUT`, `PWM_OUTPUT`, `DIGITAL_INPUT`,
-`INPUT_PULLUP`, `ANALOG_INPUT`. Pin IDs: `PA5=5`, `PB2=2`, `PB3=3`, `PA0=0`,
-`PA1=1`, `PA4=4`.
+`set_pin_mode(pin, mode)`, `write_pin(pin, value)`, `pwm_write(pin, duty)`,
+`save_pin_mode()`, `pin_mode(pin_id)` (mode `0..4`, `0xFF` if absent) and
+`pin_modes()` (names `PA5/PB2/PB3/PA0/PA1/PA4` -> mode or `None` for absent)
+— both from one CMD `0x1E` read. Modes are `DIGITAL_OUTPUT`, `PWM_OUTPUT`,
+`DIGITAL_INPUT`, `INPUT_PULLUP`, `ANALOG_INPUT`. Pin IDs: `PA5=5`, `PB2=2`,
+`PB3=3`, `PA0=0`, `PA1=1`, `PA4=4`.
+
+For PWM, call `set_pin_mode(pin, MICROSDEXP_PIN_MODE_PWM_OUTPUT)` first, then
+`pwm_write(pin, duty)` with `0..255`. PA0 is digital-only; PB3 is a threshold
+output rather than true PWM. PA1/PA4 PWM depends on the expansion header
+fitted to your board; confirm the mode with `pin_mode()` before relying on it.
 `bitbang_set_mode(pin)`, `bitbang_buffer(offset, data, length=None)`,
 `bitbang_execute(profile)`, `bitbang_clear()`, `show_neopixels(pin, grb,
 pixel_count=None)`.
@@ -82,7 +106,12 @@ or validation). Also `reboot()` and `format(mode=0)` (destructive, up to 300 s).
 ## Classes
 
 - `MicroSDExpError` — `OK(0)`, `NO_MODULE(1)`, `NO_FILE(2)`, `OPEN_FAIL(3)`,
-  `CARD_ERR(4)`, `QUEUE_FULL(5)`, `INVALID(6)`, `OVERFLOW(7)`, `TIMEOUT(8)`.
+  `CARD_ERR(4)`, `QUEUE_FULL(5)`, `INVALID(6)`, `OVERFLOW(7)`, `TIMEOUT(8)`,
+  `NO_CARD(9)`, `UNSUPPORTED(10)`.
+- `Capabilities` — `rev`, `fw_major`, `fw_minor`, `fw_patch`, `features_a`,
+  `features_b`, `max_path`, `rx_block_bytes`, `tx_block_bytes`,
+  `expansion_pin_count`, `card_detect_present`, `max_open_files`,
+  `current_storage_mode`, `max_file_name`.
 - `StatusFrame` — `rev`, `state`, `op_done`, `error`, `rx_free`, `tx_avail`,
   `result`.
 - `CardInfo` — `mounted`, `fat_type`, `card_type`, `sector_count`,
@@ -98,5 +127,5 @@ All `MICROSDEXP_*` wire constants are module-level: commands
 `MODULE_CLOCK=0x1B`, `PIN_MODE_READ=0x1E` and `VOLUME_NAME=0x1F`), pin IDs (`MICROSDEXP_PIN_PA5=5`, `_PB2=2`, `_PB3=3`,
 `_PA0=0`, `_PA1=1`, `_PA4=4`), bit-bang profiles
 (`MICROSDEXP_BITBANG_PROFILE_NEOPIXEL=1`, `_SCRIPT=2`), FAT types, STATUS
-states/errors, and `__version__`. They mirror the Arduino library's
-`protocol.h`; see the [Protocol Reference](../wiki/Protocol-Reference.md).
+states/errors, and `__version__`. They are the same numbers on every host
+port; see the [Protocol Reference](../wiki/Protocol-Reference.md).

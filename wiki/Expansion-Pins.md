@@ -1,19 +1,28 @@
 # Expansion Pins Over Raw I²C
 
-Besides storage, the module exposes three spare MCU pins: **PA5**, **PB2**, and
-**PB3**. You can drive them as digital outputs, read their state, sample PA5 with
-the ADC, and persist their configuration to EEPROM. This page gives the raw
-commands; the host libraries wrap them as `set_pin_mode()` / `write_pin()` etc.
+Besides storage, the module exposes six expansion pins: **PA5**, **PB2**,
+**PB3**, **PA0**, **PA1** and **PA4**. You can drive them as digital outputs or
+PWM, read their state, sample PA5/PA4 with the ADC, and persist their
+configuration to EEPROM. This page gives the raw commands; the host libraries
+wrap them as `set_pin_mode()` / `write_pin()` / `pwm_write()`.
 
 ## Pin IDs vs. connector pins
 
-| Signal | Pin ID (used in commands) | Notes |
-|---|---|---|
-| PA5 | `5` | Also the ADC input |
-| PB2 | `2` | Digital output |
-| PB3 | `3` | Digital output; **no ADC** on this MCU |
+| Signal | Pin ID | Digital | PWM | ADC | Notes |
+|---|---|---|---|---|---|
+| PA5 | `5` | yes | yes | yes | plus pin-state read |
+| PB2 | `2` | yes | yes | no | |
+| PB3 | `3` | yes | threshold-only* | no | also a monitor line |
+| PA0 | `0` | yes | **no** | no | digital only |
+| PA1 | `1` | yes | yes | no | expansion header |
+| PA4 | `4` | yes | yes | yes | expansion header |
 
-Pin IDs are the MCU port numbers, **not** the expansion-connector pin positions.
+\* PB3 mode `1` is a threshold output, not true timer PWM: duty `0..127`
+drives LOW and `128..255` drives HIGH. Use PA5, PB2, PA1 or PA4 for real PWM.
+
+Pin IDs are the module's port-pin names, **not** the expansion-connector pin
+positions.
+ID `7` is reserved.
 
 ## 1. Set a pin's mode
 
@@ -22,8 +31,11 @@ Pin IDs are the MCU port numbers, **not** the expansion-connector pin positions.
 | `0x10` | `PA5_SET_MODE` | 1 byte mode |
 | `0x12` | `PB2_SET_MODE` | 1 byte mode |
 | `0x14` | `PB3_SET_MODE` | 1 byte mode |
+| `0x32` | `PA0_SET_MODE` | 1 byte mode (digital only) |
+| `0x35` | `PA1_SET_MODE` | 1 byte mode |
+| `0x37` | `PA4_SET_MODE` | 1 byte mode |
 
-Mode `0` = digital output. Other values are forwarded to the module unchanged.
+Mode `0` = digital output, `1` = PWM output. A PWM request on PA0 is NACKed.
 
 ```
 W [0x12, 0x00]        # set PB2 to digital output
@@ -44,14 +56,21 @@ Key behaviors:
 | `0x11` | `PA5_CONTROL` | mode-dependent value |
 | `0x13` | `PB2_CONTROL` | mode-dependent value |
 | `0x15` | `PB3_CONTROL` | mode-dependent value |
+| `0x33` | `PA0_CONTROL` | level (digital only) |
+| `0x36` | `PA1_CONTROL` | level or PWM duty |
+| `0x38` | `PA4_CONTROL` | level or PWM duty |
 
-In digital-output mode the control value is simply the level: `0` = low, `1` =
-high (any non-zero is typically treated as high).
+In digital-output mode the control value is the level: `0` = low, `1` = high
+(any non-zero is treated as high). In PWM mode the same byte is the duty
+`0..255` (`0` off, `255` full).
 
 ```
 W [0x10, 0x00]        # PA5 = digital output
 W [0x11, 0x01]        # PA5 = high
 W [0x11, 0x00]        # PA5 = low
+
+W [0x35, 0x01]        # PA1 = PWM output
+W [0x36, 0x80]        # PA1 = 128/255 duty (~50%)
 ```
 
 ## 3. Read pin state
@@ -63,22 +82,27 @@ W [0x11, 0x00]        # PA5 = low
 | 0 | PA5 |
 | 1 | PB2 |
 | 2 | PB3 |
+| 3 | PA4 |
+| 4 | PA0 |
+| 5 | PA1 |
 
 ```
 R [0x1C] -> mask         # e.g. 0b001 = PA5 high
 ```
 
-## 4. Analog input (PA5 only)
+## 4. Analog input
 
-`R [0x18] -> 2 bytes` returns the 12-bit ADC word from PA5. The ADC uses an
-internal `1.024 V` reference, roughly `1 mV` per LSB. An unavailable channel is
-reported as `0xFFFF`.
+`R [0x18] -> 2 bytes` returns the 12-bit ADC word from PA5. The extended board
+adds `R [0x34] -> 2 bytes` for PA4. The ADC uses an internal `1.024 V`
+reference, roughly `1 mV` per LSB. An unavailable channel is reported as
+`0xFFFF`.
 
 ```
-R [0x18] -> adc_word (LE)         # 0..4095, or 0xFFFF if unavailable
+R [0x18] -> adc_word (LE)         # PA5, 0..4095, or 0xFFFF if unavailable
+R [0x34] -> adc_word (LE)         # PA4, extended board only
 ```
 
-`R [0x19]` (PB3 ADC) always returns `0xFF` — that pin has no ADC on this MCU.
+`R [0x19]` (PB3 ADC) always returns `0xFF` — that pin has no ADC on that pin.
 
 ## 5. Temperature
 
@@ -132,7 +156,7 @@ loop:
 
 For precisely-timed pulses, generating edges over I²C is limited by bus latency.
 Use the module-side [bit-bang script engine](Bit-Bang-Engine.md) instead — it runs
-on the module with interrupts masked and needs no host involvement.
+on the module and needs no host involvement.
 
 ## See also
 
