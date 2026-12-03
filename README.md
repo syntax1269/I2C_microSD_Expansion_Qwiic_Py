@@ -15,7 +15,7 @@ after the device, `device_name` and `available_addresses` class attributes, and
 and construct it like any other Qwiic board.
 
 The same API and the same `microSDexp` instance name are available in the
-[Arduino](https://github.com/syntax1269/I2C-microSD-Expansion)
+[Arduino](https://github.com/syntax1269/I2C-microSD-Expansion_Arduino)
 and [CircuitPython](https://github.com/syntax1269/I2C_microSD_Expansion_CircuitPython)
 ports.
 
