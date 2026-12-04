@@ -14,6 +14,7 @@ Qwiic discovery metadata and the file/pin APIs.
 
 import random
 import unittest
+from unittest import mock
 
 import mock_qwiic
 import qwiic_sd_expansion_py
@@ -278,6 +279,43 @@ class TestFileApi(unittest.TestCase):
         self.assertEqual(r.read(8), b"")
         r.close()
 
+    def test_non_ascii_path_roundtrip(self):
+        # Protocol 9.1: non-ASCII names are UTF-8 on the wire, never rejected.
+        microSDexp, bus = make_device()
+        name = "di\u00e1-with-acute.txt"
+        payload = b"utf-8 name\n"
+
+        f = microSDexp.open(name, "w")
+        self.assertIsNotNone(f, microSDexp.last_error)
+        self.assertEqual(f.write(payload), len(payload))
+        self.assertTrue(f.close())
+        self.assertTrue(microSDexp.exists(name))
+        self.assertEqual(microSDexp.file_size(name), len(payload))
+        self.assertEqual(bus.microSDexp.file_bytes(name), payload)
+
+        r = microSDexp.open(name, "r")
+        self.assertIsNotNone(r, microSDexp.last_error)
+        self.assertEqual(r.read(len(payload)), payload)
+        r.close()
+
+        self.assertEqual(
+            [(e.name, e.size) for e in microSDexp.list_dir("/")],
+            [(name, len(payload))],
+        )
+        self.assertTrue(microSDexp.remove(name))
+        self.assertFalse(microSDexp.exists(name))
+
+        # max_path counts encoded bytes: 200 x 'e-acute' is 400 bytes > 259.
+        # valid_path() must reject what the senders reject, on the same measure.
+        self.assertFalse(microSDexp.valid_path("/" + "\u00e9" * 200))
+        self.assertEqual(
+            microSDexp.last_error, qwiic_sd_expansion_py.MicroSDExpError.INVALID
+        )
+        self.assertFalse(microSDexp.exists("/" + "\u00e9" * 200))
+        self.assertEqual(
+            microSDexp.last_error, qwiic_sd_expansion_py.MicroSDExpError.INVALID
+        )
+
     def test_large_write_is_chunked_within_block_limit(self):
         microSDexp, bus = make_device()
         payload = bytes(bytearray(range(200))) * 2  # 400 bytes
@@ -368,6 +406,29 @@ class TestFileApi(unittest.TestCase):
         microSDexp, _bus = make_device()
         self.assertIsNone(microSDexp._raw_i2c)
         self.assertIsNone(microSDexp._raw_read)
+
+    def test_raw_bus_detected_on_default_driver_path(self):
+        # Documented usage is QwiicSDExpansion() with no driver argument. The
+        # detection must look at the driver the constructor loaded into
+        # self._i2c, not at the (None) argument, or CircuitPython users never
+        # get the fast path the class advertises.
+        bus = mock_qwiic.MockI2CDriver(raw=True)
+        with mock.patch.object(
+            qwiic_sd_expansion_py.qwiic_i2c, "getI2CDriver", return_value=bus
+        ):
+            microSDexp = QwiicSDExpansion()
+        self.assertIs(microSDexp._i2c, bus)
+        self.assertIs(microSDexp._raw_i2c, bus.raw)
+        self.assertIs(microSDexp._raw_read, bus.raw)
+
+        # The raw path carries a multi-block file end to end.
+        self.assertTrue(microSDexp.begin())
+        payload = bytes(bytearray((i * 11 + 5) & 0xFF for i in range(1024)))
+        f = microSDexp.open("DEFAULT.BIN", "w")
+        self.assertEqual(f.write(payload), len(payload))
+        self.assertTrue(f.close())
+        self.assertEqual(bus.microSDexp.file_bytes("DEFAULT.BIN"), payload)
+        self.assertGreater(bus.raw.writes, 0)
 
     def test_raw_bus_write_and_read_roundtrip(self):
         # CircuitPython exposes busio.I2C as `_i2cbus`; the driver should
