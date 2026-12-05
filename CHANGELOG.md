@@ -2,6 +2,66 @@
 
 All notable changes to the Qwiic Python driver are documented here.
 
+## [1.0.18] - 2026-12-05
+
+### Fixed
+
+- **A bitmap-A bit above 15 could be answered from bitmap B.** `supports()`
+  picks the bitmap from the mask magnitude, and bitmap A's bits 24-27 are
+  numerically bitmap B's 8-11, so `supports(1 << 24)` tested B8 (`EXFAT`) and
+  `supports(caps.FILE_CRC32_RESULT)` would have answered `NEO_LOOP`. Measured in
+  hardware testing: an A24-only frame returned false, a B8-only frame returned true, and
+  the module's own frame lost `COPY_PROGRESS` (A27) to reserved B11.
+
+### Added
+
+- **`supports_a()` / `supports_b()`.** Bitmap A bits 16..31 are named
+  by `supports_a(1 << 24)` etc.; `supports_b(1 << 8)` reaches
+  bitmap B without the `1<<16` offset. `supports()`
+  keeps its behaviour (A 0..15, B 16..31) so existing scripts run unchanged.
+
+## [1.0.17] - 2026-12-05
+
+### Fixed
+
+- **Capability-map documentation corrected (N-002).** Bitmap B bit 22 is
+  `UTF8_NAMES` (clear on v18.12.81 and v19.9.2, wrongly set by
+  frames up to v18.12.80); `NEO_LOOP` is bit 26, not 22; `CARD_PRESENT` is
+  bitmap A bit 24. Driver behaviour is unchanged — `supports()` is advisory and
+  the `0x0F` banner is the identification source.
+
+## [1.0.16] - 2026-12-04
+
+### Fixed
+
+- **The driver no longer crashes in its constructor on CircuitPython.**
+  `_ErrorSlot.__set__` recorded the error through `obj.__dict__[name]`, and
+  CircuitPython exposes an instance `__dict__` as a read-only mapping, so
+  construction raised `TypeError` where CPython happened to accept it. The
+  descriptor and the `sticky_error` / `clear_error()` paths now use
+  `setattr`/`getattr`, and the new `test_error_slot_needs_no_instance_dict`
+  drives the descriptor against a `__slots__` host that has no `__dict__`.
+- **A failed STATUS pre-read no longer reads as a completed operation.** Seven
+  sites baselined `op_done` with `0` when the read returned `None`, so a later
+  nonzero `op_done` satisfied the wait and a transient bus error was reported as
+  success. `_op_done_before()` returns `None` and each caller aborts with its own
+  failure value; `test_done_before_aborts_on_status_failure` asserts that no
+  non-STATUS byte reaches the bus.
+- **`list_dir()` straight after a failed open returns the directory again.**
+  The module latches an error and clears it by consuming the next operation, so
+  a listing submitted immediately after a failed `open()` came back empty with
+  `last_error` left `OK` (N-003). When STATUS reports `ST_ERROR`, `list_dir()`
+  spends the clearing operation on a throwaway listing of `/` and then lists the
+  requested path.
+- **`adc_pin()` and `card_present()` no longer raise on a bus error.**
+  `_read()` returns `None` when the transfer fails, and both took `len()` of it
+  before checking, so a NACK surfaced as `TypeError` instead of `INVALID`. Both
+  now guard `buf is None`, matching `temperature_k()` and `adc_pa5()`.
+
+### Changed
+
+- Removed the unused `MicroSDExpFile.nil` attribute.
+
 ## [1.0.15] - 2026-12-04
 
 ### Fixed
