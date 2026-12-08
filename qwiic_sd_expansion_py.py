@@ -71,7 +71,7 @@ import time
 import qwiic_i2c
 
 # Host-library version (kept in sync with setup.py and the other ports).
-__version__ = "1.0.19"
+__version__ = "1.0.20"
 
 # ---- Non-blocking API types ----------------------------------------------
 ASYNC_IOERR = -2   # STATUS read failed
@@ -428,6 +428,25 @@ class CardInfo(object):
         self.err_data = 0
         self.cluster_count = 0
         self.sck_hz = 0
+
+    @property
+    def free_bytes(self):
+        """Free space in bytes, or ``None`` when the module has not scanned
+        the FAT yet.
+
+        The frame carries ``free_clusters`` but not the sectors per cluster,
+        so the cluster size is derived from ``sector_count`` and
+        ``cluster_count`` (512-byte sectors). A reported ``free_clusters`` of
+        0 means \"unknown (scan pending) or full\", so it is reported as
+        ``None`` instead of a false zero.
+        """
+        if self.sector_count <= 0 or self.cluster_count <= 0:
+            return None
+        if self.free_clusters <= 0:
+            return None
+        capacity = self.sector_count * 512
+        cluster = ((capacity // self.cluster_count + 256) // 512) * 512
+        return self.free_clusters * cluster
 
     def __repr__(self):
         return (
@@ -1804,7 +1823,7 @@ class QwiicSDExpansion(object):
             # The module latches an error and clears it by consuming the next
             # operation, throwing its result away. A listing submitted right
             # after a failed OPEN therefore came back empty although the
-            # directory was fine (N-003), so spend that operation on a
+            # directory was fine, so spend that operation on a
             # throwaway listing of "/" and run the caller's afterwards.
             self._list_dir_once("/", 1)
         return self._list_dir_once(path, max_entries)
@@ -2139,6 +2158,7 @@ class QwiicSDExpansion(object):
         out = bytearray()
         t0 = time.monotonic()
         limit = self.scale_timeout(COMMIT_TIMEOUT_MS) / 1000.0
+        done = False  # the module said the stream is finished, not the clock
         while len(out) < n:
             if (time.monotonic() - t0) >= limit:
                 self._last_error = MicroSDExpError.TIMEOUT
@@ -2165,11 +2185,16 @@ class QwiicSDExpansion(object):
                 out.extend(chunk[:want])
                 continue
             if st.state == MICROSDEXP_ST_COMPLETE:
+                done = True
                 break
             time.sleep(self._poll_ms / 1000.0)
 
-        self._last_error = MicroSDExpError.OK if len(out) > 0 else self._last_error
-        if len(out) == n:
+        # OK only when this call got everything it asked for or the module
+        # reported the end of the stream. A wait that expired, or a card
+        # error, leaves its code behind: a caller that reads until the file
+        # is done has to be able to tell "finished" from "gave up", and a
+        # partial read must never look like the end of the file.
+        if len(out) == n or done:
             self._last_error = MicroSDExpError.OK
         self._written = len(out)
         return bytes(out)

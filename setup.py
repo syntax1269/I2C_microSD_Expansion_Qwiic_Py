@@ -51,7 +51,7 @@ setup(
     # Versions should comply with PEP440.  For a discussion on single-sourcing
     # the version across setup.py and the project code, see
     # http://packaging.python.org/en/latest/tutorial.html#version
-    version='1.0.19',
+    version='1.0.20',
 
     description='Qwiic Python driver for the I2C microSD Expansion module',
     long_description_content_type='text/markdown',
@@ -62,9 +62,9 @@ setup(
 
     # Author details
     author='syntax1269',
-    author_email='syntax1269@gmail.com',
+    author_email='syntax1269@users.noreply.github.com',
     maintainer='syntax1269',
-    maintainer_email='syntax1269@gmail.com',
+    maintainer_email='syntax1269@users.noreply.github.com',
 
     install_requires=['sparkfun_qwiic_i2c'],
     python_requires='>=3.8',
