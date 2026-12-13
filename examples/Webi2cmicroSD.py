@@ -3,6 +3,9 @@
 # SPDX-License-Identifier: MIT
 """Webi2cmicroSD - a file explorer for the I2C microSD Expansion module.
 
+WARNING: no authentication. Run this only on a network you control, and do not
+ship it as-is.
+
 WHAT YOU WILL LEARN
     * how a card directory becomes an HTML page and a JSON answer,
     * how names that live on the card are escaped before a browser sees them,
@@ -780,10 +783,29 @@ def note(text):
 
 
 # ---- Startup ---------------------------------------------------------------
+def host_address():
+    """The address another device on the network uses to reach this server.
+
+    A UDP connect sends no packet: it only asks the stack which local address
+    would carry traffic outward, and that is the address a phone or a second
+    computer opens. On a host with no route, loopback is all that is left.
+    """
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("192.0.2.1", 9))  # TEST-NET-1: never routed
+        return probe.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        probe.close()
+
+
 def join_network():
     """Bring the network up and return the address to print."""
     if not _BOARD:
-        return "http://localhost:%d/  (this host)" % PORT
+        address = host_address()
+        return ("http://%s/" % address if PORT == 80
+                else "http://%s:%d/" % (address, PORT))
     ssid = os.getenv("CIRCUITPY_WIFI_SSID") or SSID
     password = os.getenv("CIRCUITPY_WIFI_PASSWORD") or PASSWORD
     if "YOUR_WIFI" in ssid or not password:

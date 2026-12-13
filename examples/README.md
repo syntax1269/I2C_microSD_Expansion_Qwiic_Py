@@ -44,7 +44,7 @@ it is a web server, so it needs a network. It is still one file - the style
 sheet that gives the page its look is part of the program - and it runs on both
 runtimes this library supports: a Blinka/CPython host (`pip install .`, then
 `python examples/Webi2cmicroSD.py`, and the address it prints is
-`http://localhost:80/`) or a CircuitPython board with the driver in `/lib`,
+`http://<HOST IP>/`) or a CircuitPython board with the driver in `/lib`,
 where it also joins Wi-Fi using the SSID and password at the top of the file.
 
 Routes, for curl or a browser: `GET /` and `GET /listSDCard?DIR=`, `GET
@@ -53,6 +53,10 @@ Routes, for curl or a browser: `GET /` and `GET /listSDCard?DIR=`, `GET
 `GET /api/version`, `/api/info`, `/api/list?DIR=`. Pages are streamed a line at
 a time and a download carries its real `Content-Length`, so neither costs
 memory in proportion to the folder or the file.
+
+This is a demonstration, not a product: it has no authentication, so anyone on
+the network can read, upload and delete card files. Run it only on a network you
+control, and do not ship it as-is.
 
 Examples that need extra hardware say so in their header:
 

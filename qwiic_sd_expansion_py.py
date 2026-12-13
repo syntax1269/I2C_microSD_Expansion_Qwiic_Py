@@ -71,7 +71,7 @@ import time
 import qwiic_i2c
 
 # Host-library version (kept in sync with setup.py and the other ports).
-__version__ = "1.0.20"
+__version__ = "1.0.21"
 
 # ---- Non-blocking API types ----------------------------------------------
 ASYNC_IOERR = -2   # STATUS read failed
@@ -554,10 +554,7 @@ class QwiicSDExpansion(object):
     :param poll_ms:       STATUS poll pause while waiting for an operation.
     :param flow_poll_ms:  rxFree re-check pause while write-blocked.
 
-    :return:            Constructor Initialization
-                        True-    Successful
-                        False-    Issue loading I2C driver
-    :rtype:                Bool
+    :raises RuntimeError: When no I2C driver can be loaded for this platform.
     """
 
     # last_error is a descriptor so internal calls cannot erase a real fault.
@@ -590,8 +587,7 @@ class QwiicSDExpansion(object):
         if i2c_driver is None:
             self._i2c = qwiic_i2c.getI2CDriver()
             if self._i2c is None:
-                print("Unable to load I2C driver for this platform.")
-                return
+                raise RuntimeError("Unable to load I2C driver for this platform.")
         else:
             self._i2c = i2c_driver
 
@@ -672,21 +668,38 @@ class QwiicSDExpansion(object):
         self._written = 0
         self._base_written = 0
 
+    def _plausible(self):
+        """True only for a module that answers like one.
+
+        The predicate the ESPHome port uses: rev 2, state and error inside
+        the protocol's bounds, then a banner that starts with 'v' and a
+        digit and names the product. Any other device that answers twelve
+        bytes is not adopted.
+        """
+        st = self.read_status()
+        if (st is None or st.rev != 2 or
+                st.state > MICROSDEXP_ST_OVERFLOW or
+                st.error > MICROSDEXP_ERR_OVERFLOW):
+            return False
+        banner = self.firmware_banner()
+        return (len(banner) > 1 and banner[0] == "v" and banner[1].isdigit()
+                and "microSD" in banner)
+
     def begin(self):
         """
         Initializes this device with default parameters
 
-        Probes the module by reading its STATUS frame. If the bound address
-        does not answer, the runtime re-address range (0x6A-0x6F) is scanned
-        once, so a module that was re-addressed in a previous session is still
-        found.
+        Probes the module by reading its STATUS frame and banner. If the
+        bound address does not answer like a module, the runtime re-address
+        range (0x6A-0x6F) is scanned once, so a module that was re-addressed
+        in a previous session is still found.
 
         :return: Returns `True` if successful, otherwise `False`
         :rtype: bool
         """
         self.reset_async_state()  # a re-begin follows a power cycle / reconnect
         self._caps_ok = False     # a power cycle invalidates the cache
-        if self.read_status() is not None:
+        if self._plausible():
             self._last_error = MicroSDExpError.OK
             self._query_capabilities()  # NACK on old firmware is non-fatal
             self.clear_error()  # the optional probe must not leave a sticky error
@@ -697,11 +710,10 @@ class QwiicSDExpansion(object):
             if addr == saved:
                 continue
             self.address = addr
-            if self.read_status() is not None:
+            if self._plausible():
                 self._last_error = MicroSDExpError.OK
-                saved = self._last_error
                 self._query_capabilities()  # NACK on old firmware is non-fatal
-                self._last_error = saved
+                self.clear_error()  # the optional probe must not leave a sticky error
                 return True
 
         self.address = saved
@@ -1175,7 +1187,7 @@ class QwiicSDExpansion(object):
 
         Returns ``None`` when the STATUS pre-read fails: substituting 0 would let
         a later nonzero ``op_done`` look like THIS operation's completion, so a
-        transient read error would be reported as success (D1).
+        transient read error would be reported as success.
         """
         st = self.read_status()
         if st is None:
@@ -1348,8 +1360,8 @@ class QwiicSDExpansion(object):
 
         The module answers CMD_VERSION with a multi-line banner::
 
-            Clock: <measured Hz>
-            I2C microSD Expansion v<version>
+            v<version>
+            I2C microSD Expansion
             Copyright (C) 2026 syntax1269@gmail.com
 
         :return: The banner text (newline separated), or "" on error
@@ -1380,14 +1392,7 @@ class QwiicSDExpansion(object):
         :return: The whole banner, or "" on error
         :rtype: str
         """
-        buf = self._read(MICROSDEXP_CMD_VERSION, VERSION_BANNER_BYTES)
-        if not buf:
-            return ""
-        end = 0
-        while end < len(buf) and buf[end] != 0:
-            end += 1
-        self._last_error = MicroSDExpError.OK
-        return bytes(buf[:end]).decode("ascii", "replace").rstrip()
+        return self.firmware_banner()
 
     def module_clock_hz(self):
         """
@@ -1494,7 +1499,7 @@ class QwiicSDExpansion(object):
         if pin not in commands:
             self._last_error = MicroSDExpError.INVALID
             return 0xFFFF
-        buf = self._read(commands[pin], 3)
+        buf = self._read(commands[pin], 2)
         if buf is None or len(buf) < 2:
             self._last_error = MicroSDExpError.INVALID
             return 0xFFFF
@@ -1524,15 +1529,7 @@ class QwiicSDExpansion(object):
         :return: The raw ADC word, or 0xFFFF on error / unavailable channel
         :rtype: int
         """
-        buf = self._read(MICROSDEXP_CMD_ADC_READ_PA5, 3)
-        if buf is None or len(buf) < 2:
-            self._last_error = MicroSDExpError.INVALID
-            return 0xFFFF
-        if buf[0] == 0xFF and buf[1] == 0xFF:
-            self._last_error = MicroSDExpError.INVALID
-            return 0xFFFF
-        self._last_error = MicroSDExpError.OK
-        return _le16(buf, 0)
+        return self.adc_pin(MICROSDEXP_PIN_PA5)
 
     def card_info(self):
         """
@@ -1756,10 +1753,13 @@ class QwiicSDExpansion(object):
             if not self._file_open:
                 self._last_error = MicroSDExpError.NO_FILE
             return 0
+        if self._read_started:
+            self._last_error = MicroSDExpError.INVALID  # read handle is write-only
+            return 0
         if self._append_mode:
             self._last_error = MicroSDExpError.INVALID
             return 0
-        chunk = bytes(data[:CHUNK_BYTES])
+        chunk = bytes(data[:self._write_chunk])
         st = self.read_status()
         if st is None:
             self._last_error = MicroSDExpError.NO_MODULE
@@ -1791,12 +1791,12 @@ class QwiicSDExpansion(object):
         want = min(st.tx_avail, n, self._read_chunk)
         chunk = self._read(MICROSDEXP_CMD_READ, want)
         if chunk is None:
+            # A bus error mid-drain is a card-side failure, not an empty answer:
+            # keep it and return nothing. Only a clean drain reports OK.
             self._last_error = MicroSDExpError.CARD_ERR
-            got_bytes = b""
-        else:
-            got_bytes = bytes(chunk[:want])
+            return b""
         self._last_error = MicroSDExpError.OK
-        return got_bytes
+        return bytes(chunk[:want])
 
     def committed_bytes(self):
         """Committed byte count from one STATUS read (0 on I/O error)."""
@@ -2024,9 +2024,15 @@ class QwiicSDExpansion(object):
         """
         if not self._open_via_cmd(MICROSDEXP_CMD_OPEN_READ, path):
             return False
-        # Prime the read stream (the C++ openRead does this STOP).
+        # Prime the read stream (the C++ openRead does this STOP). A prime the
+        # module NACKs must not leave a stream that looks started: report the
+        # failure, release the module's one open file, and keep NO_FILE.
         if not self._write(bytes([MICROSDEXP_CMD_READ])):
+            self._write(bytes([MICROSDEXP_CMD_CLOSE_FLUSH]))
+            self._file_open = False
+            self._read_started = False
             self._last_error = MicroSDExpError.NO_FILE
+            return False
         self._read_started = True
         st = self.read_status()
         if st is not None:
@@ -2052,6 +2058,9 @@ class QwiicSDExpansion(object):
             return 0
         if not self._file_open:
             self._last_error = MicroSDExpError.NO_FILE
+            return 0
+        if self._read_started:
+            self._last_error = MicroSDExpError.INVALID  # read handle is write-only
             return 0
         if self._append_mode:
             off = 0
@@ -2345,9 +2354,14 @@ class QwiicSDExpansion(object):
         # Dedup: only RAM applies, only an explicit save persists, so a
         # redundant apply writes nothing and never churns the EEPROM.
         if self._pin_last_mode.get(pin) == mode:
+            self._last_error = MicroSDExpError.OK  # the no-op is still a success
             return True
+        if not self._write(bytes([cmd, mode & 0xFF])):
+            return False
+        # Cache only a confirmed ACK. A NACK (busy bit-bang engine, bus glitch,
+        # module rebooting) must leave the cache alone so the next call retries.
         self._pin_last_mode[pin] = mode
-        return self._write(bytes([cmd, mode & 0xFF]))
+        return True
 
     def save_pin_mode(self):
         """
