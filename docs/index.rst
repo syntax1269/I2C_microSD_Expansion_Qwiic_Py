@@ -6,10 +6,10 @@ microSD Expansion module. It is dynamically discoverable by the Qwiic Python
 package and works on any platform supported by ``qwiic_i2c``: a Raspberry Pi,
 another Linux single-board computer, or desktop CPython with an I²C adapter.
 
-The module owns the microSD card and the FAT filesystem. Your Python program
-opens files, writes and reads bytes, lists directories, queries card health and
-drives the module's expansion pins and bit-bang engine over plain I²C — with no
-FAT stack, SD driver or level shifter in your code.
+The module owns the microSD card and the FAT16/FAT32/exFAT filesystem. Your
+Python program opens files, writes and reads bytes, lists directories, queries
+card health and drives the module's expansion pins and bit-bang engine over
+plain I²C — with no FAT/exFAT stack, SD driver or level shifter in your code.
 
 .. code-block:: python
 
@@ -36,8 +36,10 @@ Requirements
 ------------
 
 * A Python 3 host with ``qwiic_i2c`` and an I²C bus.
-* An I²C microSD Expansion module with a microSD card (FAT16/FAT32, or an exFAT
-  card the module can format in place — no PC needed).
+* An I²C microSD Expansion module with a microSD card (FAT16, FAT32 or exFAT).
+  The module can format the card in place with no PC: mode 0 auto-selects
+  FAT16/FAT32 up to 32 GiB and exFAT above, mode 1 forces FAT and mode 2
+  forces exFAT.
 * Four wires: SDA, SCL, GND and power (3.3 V **or** 5 V, never both). Pull-ups
   are fitted on the module. See ``docs/wiring.md`` in the repository for
   board-specific notes.
@@ -81,6 +83,25 @@ leading slash, a trailing slash for a directory, and up to 259 characters. 8.3
 names compare case-insensitively; long names are matched as stored, so reuse the
 exact spelling that created them.
 
+Three ways to use the card
+--------------------------
+
+* **Direct file API** — ``open()``, ``read()``, ``write()``, ``close()`` and
+  the one-shot helpers.
+* **VFS facade** — ``I2CmicroSDVfs`` provides VFS-style ``mount()``, ``open()``,
+  ``listdir()``, ``stat()``, ``statvfs()`` and directory calls. Qwiic Python
+  has no pluggable ``vfs.mount()`` API; call the facade directly.
+* **Raw block device** — ``set_block_mode(1)`` switches to raw 512-byte sectors
+  and ``I2CSDBlockDev`` provides ``readblocks()``, ``writeblocks()`` and
+  ``ioctl()``. Capability byte 21 (``current_storage_mode``) reports ``0`` for
+  file mode and ``1`` for raw mode. In raw mode the module file API is disabled
+  (``WRONG_MODE``) and the host owns the card; only one side owns the filesystem
+  at a time. The switch persists in module EEPROM, so restore file mode with
+  ``set_block_mode(0)`` only after unmounting and syncing any host filesystem,
+  or when none was mounted.
+
+See ``examples/ex12_three_ways.py`` for all three layers.
+
 Directories and queries
 -----------------------
 
@@ -121,20 +142,27 @@ whether a card is inserted; the module also refuses card commands while none is.
 Expansion pins and NeoPixel
 ---------------------------
 
-Six pins are available: PA5, PB2, PB3, PA0, PA1 and PA4. All are digital I/O,
-PWM works on PA5, PB2, PB3 (threshold output), PA1 and PA4, and PA5/PA4 also
-have ADC inputs.
+The board layout decides the pin names and modes. A three-pin board exposes
+PA5, PB2 and PB3: PA5 has digital, PWM and ADC; PB2 has digital and PWM; PB3
+has digital and threshold PWM. A six-pin board exposes PA5, PA6, PA7, PA0, PA1
+and PA4: PA5 and PA4 have digital, PWM and ADC; PA6 and PA7 have digital and
+analog input but no PWM; PA0 is digital only; PA1 has digital and PWM. The ADC
+read commands exist for PA5 and PA4 only.
+
+The ``CAPABILITIES`` frame reports ``pin_name_scheme`` and a valid-mode mask for
+every pin. ``pin_names()``, ``pin_name()`` and ``pin_supports_mode()`` expose
+that data, and the driver rejects an invalid mode before any bus traffic.
 
 .. code-block:: python
 
    from qwiic_sd_expansion_py import (
-       MICROSDEXP_PIN_PB2, MICROSDEXP_PIN_MODE_PWM_OUTPUT,
+       MICROSDEXP_PIN_PA5, MICROSDEXP_PIN_MODE_PWM_OUTPUT,
    )
 
-   microSDexp.set_pin_mode(MICROSDEXP_PIN_PB2, 0)      # 0 = digital output
-   microSDexp.write_pin(MICROSDEXP_PIN_PB2, 1)         # drive high
-   microSDexp.set_pin_mode(MICROSDEXP_PIN_PB2, MICROSDEXP_PIN_MODE_PWM_OUTPUT)
-   microSDexp.pwm_write(MICROSDEXP_PIN_PB2, 128)       # ~50 % duty
+   microSDexp.set_pin_mode(MICROSDEXP_PIN_PA5, 0)      # 0 = digital output
+   microSDexp.write_pin(MICROSDEXP_PIN_PA5, 1)         # drive high
+   microSDexp.set_pin_mode(MICROSDEXP_PIN_PA5, MICROSDEXP_PIN_MODE_PWM_OUTPUT)
+   microSDexp.pwm_write(MICROSDEXP_PIN_PA5, 128)       # ~50 % duty
    microSDexp.save_pin_mode()                          # persist modes + address
 
 Modes apply immediately in RAM; ``save_pin_mode()`` writes them to EEPROM, so

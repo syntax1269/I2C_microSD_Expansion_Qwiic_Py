@@ -2,6 +2,73 @@
 
 All notable changes to the Qwiic Python driver are documented here.
 
+## [1.0.24] - 2026-12-16
+
+### Added
+
+- **Filesystem-style facade (`I2CmicroSDVfs`).** A VFS-style wrapper over a
+  `QwiicSDExpansion` instance provides `mount()`, `umount()`, `open()`,
+  `ilistdir()`, `listdir()`, `stat()`, `statvfs()`, `mkdir()`, `remove()`,
+  `rmdir()`, `ioctl()` and context-manager file handles. It keeps the
+  single-open-file rule, maps driver failures to `OSError`, and rejects calls
+  while the module reports raw storage mode.
+- **Raw block mode and block device.** `set_block_mode(mode)` switches between
+  file mode `0` and raw block mode `1` through `BLOCK_MODE (0x53)`, waits for
+  the module reboot and refreshes the capability frame. `raw_read_sector(lba)`
+  and `raw_write_sector(lba, data)` access 512-byte sectors. `I2CSDBlockDev`
+  exposes `readblocks()`, `writeblocks()`, `ioctl()` and `sync()` for a
+  filesystem layer or direct sector I/O, with optional `start_block` and
+  `block_count` windows. Feature bits A20/A21/A23 and B4 gate the calls. While
+  raw mode is active the module file API is disabled (`WRONG_MODE`) and the
+  host owns the card; only one side owns the filesystem at a time. Raw mode
+  persists in EEPROM; switch back to file mode only after unmounting and
+  syncing any host filesystem, or when none was mounted.
+- **Storage mode reporting.** `Capabilities.current_storage_mode` (byte 21)
+  reports `0` for file mode and `1` for raw block mode. File-tier calls are
+  refused with `WRONG_MODE` (11) while the cached mode is raw; raw calls are
+  refused while it is file mode.
+- **Raw protocol constants:** `MICROSDEXP_CMD_RAW_READ_SECTOR` (`0x50`),
+  `MICROSDEXP_CMD_RAW_WRITE_SECTOR` (`0x51`), `MICROSDEXP_CMD_BLOCK_MODE`
+  (`0x53`), `MICROSDEXP_RAW_SECTOR_SIZE` and the raw capability bits.
+
+### Changed
+
+- **Tuned transfer path.** Writes auto-size up to `WRITE_CHUNK_MAX` (512 B) on
+  the raw backend and clamp to the advertised RX block; reads auto-size up to
+  `READ_CHUNK_MAX` (1024 B) from the TX block size. Flow/read poll defaults are
+  1 ms, and the write and raw-read loops reuse command, status and data
+  buffers instead of rebuilding boxed lists per transaction.
+- **Streaming write path unified.** Raw-bus and portable backends share one
+  ACK-paced write loop.
+
+## [1.0.23] - 2026-12-15
+
+### Added
+
+- **`FORMAT` mode `2` forces exFAT.** `format()` and `begin_format()` accept
+  modes `0` (auto), `1` (force FAT) and `2` (force exFAT), and send the mode
+  unchanged. Auto selects FAT16/FAT32 on cards up to 32 GiB and exFAT above
+  32 GiB; mode `2` needs firmware with the exFAT capability bit and a card of
+  at least 512 MiB. Other values are refused with `INVALID` before any bus
+  traffic.
+- **Per-pin capability metadata.** `Capabilities` now parses
+  `pin_name_scheme` (byte 23) and `pin_valid_modes[6]` (bytes 24–29) from the
+  `CAPABILITIES` frame. New `pin_names()`, `pin_name(pin)`,
+  `pin_supports_mode(pin, mode)` and `valid_mode_mask(pin)` helpers resolve the
+  board's labels and mode masks. A six-pin board reports PA5/PA6/PA7/PA0/PA1/PA4;
+  a three-pin board reports PA5/PB2/PB3/PA0/PA1/PA4. Pre-extension frames with
+  zero masks use the documented fallback by `expansion_pin_count`.
+- **Pin modes are validated against the board.** `set_pin_mode()`, `pwm_write()`
+  and `adc_pin()` reject an absent pin or a mode the pin does not advertise,
+  with `INVALID` and no bus traffic. On a six-pin board this rejects PWM on
+  PA6/PA7 and analog input on PA0/PA1; `pin_modes()` uses the resolved names.
+
+### Changed
+
+- Documentation now describes both pin layouts, the capability-frame fields
+  and the three `FORMAT` modes. Examples use pins that are valid on both
+  layouts or explain the layout-dependent names.
+
 ## [1.0.22] - 2026-12-13
 
 ### Fixed

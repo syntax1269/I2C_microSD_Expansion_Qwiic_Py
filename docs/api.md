@@ -31,12 +31,14 @@ rate; there is no per-module bus speed.
 |---|---|
 | `set_poll_interval(ms)` | STATUS poll pause (default 10 ms) |
 | `set_flow_poll_ms(ms)` / `flow_poll_ms()` | Pause after a write NACK (default 2 ms) |
-| `set_read_chunk_bytes(n)` / `read_chunk_bytes()` | Bytes per READ drain (default 256) |
-| `set_write_chunk_bytes(n)` / `write_chunk_bytes()` | Payload bytes per WRITE (default 32, 128 on CircuitPython) |
+| `set_read_chunk_bytes(n)` / `read_chunk_bytes()` | Bytes per READ drain (default 256; auto-sizes up to `READ_CHUNK_MAX` = 1024 from the advertised TX block size on the raw backend unless set explicitly; clamped to 1..1024) |
+| `set_write_chunk_bytes(n)` / `write_chunk_bytes()` | Payload bytes per WRITE (default 32 on the portable SMBus path, 512 on the raw CircuitPython backend; auto-clamps to the advertised RX block size; clamped to 1..512) |
 | `last_error` / `sticky_error` / `clear_error()` | Last result / first failure since clear / reset both |
 | `file_open` | `True` while a file is open |
 | `read_status()` | Raw 12-byte `StatusFrame` |
-| `capabilities()` | Parsed capability frame (CRC-checked), or `None` if unsupported/unreadable |
+| `set_block_mode(mode)` | Switch storage mode: `0` = file, `1` = raw block; persists in EEPROM, reboots, refreshes capabilities; `True` when capability byte 21 matches |
+| `raw_read_sector(lba)` / `raw_write_sector(lba, data)` | Read (returns 512-byte `bytes` or `None`) or write (`True`/`False`) one raw sector; raw mode only |
+| `capabilities()` | Parsed capability frame (CRC-checked), including `pin_name_scheme`, `pin_valid_modes` and `current_storage_mode`, or `None` if unsupported/unreadable |
 | `supports(bit)` | `True` if the module advertises that feature bit |
 | `version()` | Whole 3-line firmware banner (NUL padding stripped, internal newlines kept) |
 | `firmware_banner()` | Full CMD `0x0F` answer |
@@ -77,15 +79,21 @@ need no length argument. Use the streaming API for large files.
 
 `set_pin_mode(pin, mode)`, `write_pin(pin, value)`, `pwm_write(pin, duty)`,
 `save_pin_mode()`, `pin_mode(pin_id)` (mode `0..4`, `0xFF` if absent) and
-`pin_modes()` (names `PA5/PB2/PB3/PA0/PA1/PA4` -> mode or `None` for absent)
-— both from one CMD `0x1E` read. Modes are `DIGITAL_OUTPUT`, `PWM_OUTPUT`,
-`DIGITAL_INPUT`, `INPUT_PULLUP`, `ANALOG_INPUT`. Pin IDs: `PA5=5`, `PB2=2`,
-`PB3=3`, `PA0=0`, `PA1=1`, `PA4=4`.
+`pin_modes()` (resolved names -> mode or `None` for absent) — both from one CMD
+`0x1E` read. Modes are `DIGITAL_OUTPUT`, `PWM_OUTPUT`, `DIGITAL_INPUT`,
+`INPUT_PULLUP`, `ANALOG_INPUT`. Pin IDs: `PA5=5`, ID 2 = 2, ID 3 = 3, `PA0=0`,
+`PA1=1`, `PA4=4`. The ID 2/3 names come from `CAPABILITIES`: PB2/PB3 on a
+three-pin board, PA6/PA7 on a six-pin board.
+
+`pin_names()`, `pin_name(pin)` and `pin_supports_mode(pin, mode)` expose the
+resolved layout. `set_pin_mode()`, `pwm_write()` and `adc_pin()` validate
+against the advertised mask before sending anything; an absent pin or an
+unsupported mode sets `INVALID` with no bus traffic.
 
 For PWM, call `set_pin_mode(pin, MICROSDEXP_PIN_MODE_PWM_OUTPUT)` first, then
-`pwm_write(pin, duty)` with `0..255`. PA0 is digital-only; PB3 is a threshold
-output rather than true PWM. PA1/PA4 PWM depends on the expansion header
-fitted to your board; confirm the mode with `pin_mode()` before relying on it.
+`pwm_write(pin, duty)` with `0..255`. On a six-pin board PA5, PA1 and PA4 have
+PWM; PA6/PA7 and PA0 do not. On a three-pin board PA5, PB2 and PB3 have PWM;
+PB3 is a threshold output rather than true timer PWM.
 `bitbang_set_mode(pin)`, `bitbang_buffer(offset, data, length=None)`,
 `bitbang_execute(profile)`, `bitbang_clear()`, `show_neopixels(pin, grb,
 pixel_count=None)`.
@@ -102,16 +110,50 @@ module boots at `2026-11-01 00:00:00`. See `examples/set_clock.py`.
 
 `set_clock_time(y, mo, d, h, mi, s)` is the older raw-byte writer (no conversion
 or validation). Also `reboot()` and `format(mode=0)` (destructive, up to 300 s).
+`format()` and `begin_format()` accept mode `0` (auto), `1` (force FAT) or `2`
+(force exFAT); mode `2` needs firmware with the exFAT capability bit and a card
+of at least 512 MiB.
+
+### VFS facade and raw block mode
+
+`I2CmicroSDVfs(microSDexp)` exposes `mount()`, `umount()`, `open()`, `ilistdir()`,
+`listdir()`, `stat()`, `statvfs()`, `mkdir()`, `remove()`, `rmdir()`, `sync()`
+and `ioctl()` over the same driver. Its file handles are context managers. One
+file may be open at a time, driver errors map to `OSError`, and calls fail with
+`OSError(EINVAL)` when capability byte 21 reports raw mode. `rename()` and
+`mount(mkfs=True)` raise `OSError(ENOTSUP)`. Qwiic Python (CPython) has no
+pluggable `vfs.mount()` API; call the facade methods directly (see
+`examples/ex12_three_ways.py`).
+
+Raw mode uses `set_block_mode(1)` and `I2CSDBlockDev(microSDexp, start_block=0,
+block_count=None)`. The block device provides `readblocks(block_num, buf,
+offset=0)`, `writeblocks(block_num, buf, offset=None)`, `ioctl()` and `sync()`.
+It uses 512-byte sectors and returns `None` on success or a negative error code
+(`-22` invalid/wrong mode, `-5` card/bus failure). `ioctl()` supports
+init/deinit (`1`/`2`), sync (`3`), block count (`4`), block size (`5`) and
+erase (`6`). These calls require the raw capability bits and a cached
+`current_storage_mode == 1`; otherwise they fail with `WRONG_MODE` (11) or
+`UNSUPPORTED` (10) before bus traffic. While raw mode is active the module file
+API is disabled (file calls fail with `WRONG_MODE`) and the host owns the card;
+only one side owns the filesystem at a time. Never use the module file API and
+a host-mounted filesystem concurrently. Raw mode persists in EEPROM; return to
+file mode with `set_block_mode(0)` only after unmounting and syncing any host
+filesystem, or when none was mounted. Do not switch while a host filesystem is
+mounted.
 
 ## Classes
 
 - `MicroSDExpError` — `OK(0)`, `NO_MODULE(1)`, `NO_FILE(2)`, `OPEN_FAIL(3)`,
   `CARD_ERR(4)`, `QUEUE_FULL(5)`, `INVALID(6)`, `OVERFLOW(7)`, `TIMEOUT(8)`,
-  `NO_CARD(9)`, `UNSUPPORTED(10)`.
+  `NO_CARD(9)`, `UNSUPPORTED(10)`, `WRONG_MODE(11)`.
 - `Capabilities` — `rev`, `fw_major`, `fw_minor`, `fw_patch`, `features_a`,
   `features_b`, `max_path`, `rx_block_bytes`, `tx_block_bytes`,
   `expansion_pin_count`, `card_detect_present`, `max_open_files`,
-  `current_storage_mode`, `max_file_name`.
+  `current_storage_mode`, `max_file_name`, `pin_name_scheme`,
+  `pin_valid_modes`; helpers `pin_names()`, `pin_name(pin)`,
+  `valid_mode_mask(pin)` and `pin_supports_mode(pin, mode)`.
+  `current_storage_mode` is capability byte 21: `0` = file mode, `1` = raw
+  block mode.
 - `StatusFrame` — `rev`, `state`, `op_done`, `error`, `rx_free`, `tx_avail`,
   `result`.
 - `CardInfo` — `mounted`, `fat_type`, `card_type`, `sector_count`,
@@ -124,7 +166,11 @@ or validation). Also `reboot()` and `format(mode=0)` (destructive, up to 300 s).
 
 All `MICROSDEXP_*` wire constants are module-level: commands
 (`MICROSDEXP_CMD_*`, including `CLOCK=0x0E` (alias `CLOCK_SET`),
-`MODULE_CLOCK=0x1B`, `PIN_MODE_READ=0x1E` and `VOLUME_NAME=0x1F`), pin IDs (`MICROSDEXP_PIN_PA5=5`, `_PB2=2`, `_PB3=3`,
+`MODULE_CLOCK=0x1B`, `PIN_MODE_READ=0x1E`, `VOLUME_NAME=0x1F`,
+`RAW_READ_SECTOR=0x50`, `RAW_WRITE_SECTOR=0x51` and `BLOCK_MODE=0x53`), raw
+constants (`MICROSDEXP_RAW_SECTOR_SIZE=512`,
+`MICROSDEXP_CAP_RAW_READ`/`MICROSDEXP_CAP_RAW_WRITE`/`MICROSDEXP_CAP_BLOCK_MODE`
+and `MICROSDEXP_CAPB_BLOCK_MODE_PERSIST`), pin IDs (`MICROSDEXP_PIN_PA5=5`, `_PB2=2`, `_PB3=3`,
 `_PA0=0`, `_PA1=1`, `_PA4=4`), bit-bang profiles
 (`MICROSDEXP_BITBANG_PROFILE_NEOPIXEL=1`, `_SCRIPT=2`), FAT types, STATUS
 states/errors, and `__version__`. They are the same numbers on every host

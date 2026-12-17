@@ -21,6 +21,7 @@ power and card are known good and everything else will run.
 | `ex9_threshold_bitbang_alert.py` | CSV logging plus a module-side strobe pattern |
 | `ex10_pwm_fade.py` | PWM dimming generated on the module |
 | `ex11_one_shot_files.py` | One-shot write/append helpers, no manual close |
+| `ex12_three_ways.py` | Direct file API, `I2CmicroSDVfs` facade, and raw sectors via `I2CSDBlockDev` |
 | `Webi2cmicroSD.py` | Wi-Fi file explorer: HTML table, upload, download, delete, JSON API |
 | `set_clock.py` | Set the software RTC so new files get a real timestamp |
 
@@ -62,13 +63,23 @@ Examples that need extra hardware say so in their header:
 
 | Example | Extra hardware |
 |---|---|
-| `ex3_pins_and_neopixel.py` | LED + resistor, or a WS2812B strip on PB2 |
-| `ex9_threshold_bitbang_alert.py` | LED/scope on PB2; a sensor on PA5 makes the threshold meaningful |
+| `ex3_pins_and_neopixel.py` | LED + resistor, or a WS2812B strip on logical ID 2 (PB2 or PA6) |
+| `ex9_threshold_bitbang_alert.py` | LED/scope on logical ID 2 (PB2 or PA6); a sensor on PA5 makes the threshold meaningful |
 | `ex10_pwm_fade.py` | LED + resistor on PA5 |
 | `ex8_dual_module_mirror.py` | A second module, re-addressed once as described in the file |
 
-Everything else needs only the module, a FAT card and four wires (SDA, SCL,
+Everything else needs only the module, a FAT16/FAT32/exFAT card and four wires (SDA, SCL,
 GND, and 3.3 V **or** 5 V — never both).
+
+`ex12_three_ways.py` covers all three file-access layers. It reads capability
+byte 21 (`current_storage_mode`) before choosing an API. While raw mode is
+active the module file API is disabled (`WRONG_MODE`) and the host owns the
+card; only one side owns the filesystem at a time. Raw mode persists in module
+EEPROM across power cycles. The example mounts no host filesystem, so it
+restores file mode in a `finally` block; if you mount a host filesystem on
+`I2CSDBlockDev`, unmount and sync it before calling `set_block_mode(0)`. Its raw
+write test stays disabled (`ALLOW_RAW_WRITE = False`) unless you enable it on a
+scratch card.
 
 ## Writing your own program
 

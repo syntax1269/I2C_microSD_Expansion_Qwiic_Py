@@ -1,12 +1,11 @@
 # I²C microSD Expansion — Qwiic Python Driver
 
-**Add FAT file storage to any Python host with just two wires — as a Qwiic driver.**
+**Add FAT16, FAT32 and exFAT file storage to any Python host with just two wires — as a Qwiic driver.**
 
 The [I²C microSD Expansion](https://github.com/syntax1269/I2C-microSD-Expansion) module owns
-the SD card and the FAT filesystem. Your host speaks plain I²C: open files, append,
-list directories, stream data — with no FAT stack or SD driver in your code. The
-module also exposes six expansion pins and a bit-bang engine that drives
-WS2812B strips or plays timed pin scripts on its own.
+the SD card and the FAT16/FAT32/exFAT filesystem. Your host speaks plain I²C: open files, append,
+list directories, stream data — with no FAT/exFAT stack or SD driver in your code. The module also exposes up to six expansion pins and a bit-bang engine that
+drives WS2812B strips or plays timed pin scripts on its own.
 
 `qwiic_sd_expansion_py` is an independent **Qwiic Python (Qwiic_Py)** driver for
 that module — not a SparkFun product. It follows the Qwiic driver contract: a
@@ -29,9 +28,9 @@ expose the same wire protocol.
 
 | Task | Without the module | With the module |
 |---|---|---|
-| Write a log | FAT library + SPI + shifter | `open("log.csv", "w")` → `write()` → `close()` |
+| Write a log | FAT/exFAT library + SPI + shifter | `open("log.csv", "w")` → `write()` → `close()` |
 | Read a file | Same, plus RAM buffers | `open("data.bin", "r")` → `read()` |
-| List a directory | FAT directory parsing | `list_dir("/")` |
+| List a directory | FAT/exFAT directory parsing | `list_dir("/")` |
 | Check card health | Mount volume, parse CSD | `card_info()` |
 | Long filenames | LFN code size | Up to 259-char paths |
 | WS2812B strip | LED library + PWM/SPI | `show_neopixels(pin, grb, count)` |
@@ -208,6 +207,65 @@ microSDexp.open_append("log.csv")
 An append handle needs no `close()` — each chunk is committed and closed on
 the module as it is sent.
 
+### Three ways to use the card
+
+**1. Direct file API** — the calls above and `ex0_quickstart.py`.
+
+**2. VFS facade** — `I2CmicroSDVfs` wraps the same driver in VFS-style methods
+and standard file handles. Qwiic Python (CPython) has no pluggable `vfs.mount()`
+API, so call the methods directly:
+
+```python
+import qwiic_sd_expansion_py
+
+vfs = qwiic_sd_expansion_py.I2CmicroSDVfs(microSDexp)
+vfs.mount()
+with vfs.open("/DATA.TXT", "w") as f:
+    f.write("hello\n")
+print(vfs.listdir("/"), vfs.stat("/DATA.TXT")[6])
+vfs.umount()
+```
+
+It provides `mount()`, `umount()`, `open()`, `ilistdir()`, `listdir()`,
+`stat()`, `statvfs()`, `mkdir()`, `remove()`, `rmdir()`, `sync()` and
+`ioctl()`. It keeps the single-open-file rule, raises `OSError` on failure and
+rejects calls while the module reports raw storage mode. `mkfs` and `rename`
+raise `ENOTSUP`.
+
+**3. Raw block mode** — firmware with `RAW_READ_SECTOR (0x50)`,
+`RAW_WRITE_SECTOR (0x51)` and `BLOCK_MODE (0x53)` can expose the card as
+512-byte sectors instead of a filesystem. Read capability byte 21 first:
+`0` is file mode, `1` is raw block mode. While raw mode is active, the
+module's own file API is disabled (file calls fail with `WRONG_MODE`) and the
+host owns the card: it may mount its own filesystem on `I2CSDBlockDev`. Only
+one side owns the filesystem at a time; never use the module file API and a
+host-mounted filesystem concurrently. `set_block_mode()` persists the choice
+in module EEPROM, reboots the module and refreshes the capability cache. Switch
+back to file mode only after the host filesystem is unmounted and synced, or
+when no host filesystem was mounted. This snippet mounts no host filesystem,
+so it restores file mode in a `finally` block:
+
+```python
+caps = microSDexp.capabilities()
+print(caps.current_storage_mode)        # 0 = file, 1 = raw block
+if microSDexp.set_block_mode(1):
+    try:
+        blocks = qwiic_sd_expansion_py.I2CSDBlockDev(microSDexp)
+        buf = bytearray(512)
+        blocks.readblocks(0, buf)
+    finally:
+        microSDexp.set_block_mode(0)    # no host filesystem mounted here
+```
+
+`I2CSDBlockDev` also provides `writeblocks()`, `ioctl()` (block count `4`,
+block size `5`) and `sync()`. If you mount a host filesystem on `I2CSDBlockDev`,
+unmount and sync it before `set_block_mode(0)`; never switch to file mode while
+it is mounted. A program that keeps a host filesystem mounted should stay in
+raw mode. Raw mode bypasses the module's filesystem; file calls are refused
+with `WRONG_MODE` (11) until the module is back in file mode. Set
+`ALLOW_RAW_WRITE = False` in `examples/ex12_three_ways.py` unless the card is
+scratch.
+
 ### Directories and queries
 
 ```python
@@ -239,7 +297,7 @@ print(microSDexp.firmware_clock_hz())   # deprecated alias of the above
 print(microSDexp.read_clock())          # (year, month, day, hour, minute, second) or None
 print(microSDexp.volume_name())         # FAT volume label, "" if none (CMD 0x1F)
 print(microSDexp.pin_mode(MICROSDEXP_PIN_PA5))  # 0..4, 0xFF if pin absent
-print(microSDexp.pin_modes())           # PA5/PB2/PB3/PA0/PA1/PA4 -> mode or None
+print(microSDexp.pin_modes())           # resolved names -> mode or None
 print(microSDexp.temperature_k())       # whole kelvin; 0xFFFF on error
 print(microSDexp.adc_pa5())              # 0xFFFF on error/unavailable
 info = microSDexp.card_info()
@@ -247,11 +305,18 @@ print(info.mounted, info.fat_type, info.sck_hz)
 st = microSDexp.read_status()            # raw 12-byte StatusFrame
 ```
 
-`pin_mode(pin_id)` takes a logical pin ID (`PA5 = 5`, `PB2 = 2`, `PB3 = 3`,
+`pin_mode(pin_id)` takes a logical pin ID (`PA5 = 5`, ID 2 = 2, ID 3 = 3,
 `PA0 = 0`, `PA1 = 1`, `PA4 = 4`) and returns mode `0` DIGITAL_OUTPUT,
 `1` PWM_OUTPUT, `2` DIGITAL_INPUT, `3` INPUT_PULLUP or `4` ANALOG_INPUT;
 `0xFF` means the pin is not present on the board. `pin_modes()` reads all six
-in one transaction and reports absent pins as `None`.
+in one transaction and uses the board's names from `CAPABILITIES`: PA5, PB2,
+PB3, PA0, PA1, PA4 on a three-pin board; PA5, PA6, PA7, PA0, PA1, PA4 on a
+six-pin board. Absent pins are `None`.
+
+`capabilities()` returns the parsed frame. Its `pin_name_scheme` and
+`pin_valid_modes` fields, plus `pin_names()`, `pin_name()` and
+`pin_supports_mode()`, let a program configure pins without a hard-coded board
+table. The driver uses the same data to reject an invalid pin mode locally.
 
 For PWM, select mode `1` on a PWM-capable pin and send a duty of `0..255`:
 
@@ -263,9 +328,12 @@ microSDexp.set_pin_mode(MICROSDEXP_PIN_PA1, MICROSDEXP_PIN_MODE_PWM_OUTPUT)
 microSDexp.pwm_write(MICROSDEXP_PIN_PA1, 128)   # ~50% duty
 ```
 
-PA0 is digital-only; PB3 is a threshold output rather than true PWM. PA1/PA4
-PWM depends on the expansion header fitted to your board — confirm the mode
-with `pin_mode()` before you rely on it.
+The board layout decides the PWM pins. On a six-pin board, PA5, PA1 and PA4
+have PWM; PA6 and PA7 (logical IDs 2 and 3) and PA0 do not. On a three-pin
+board, PA5, PB2 and PB3 have PWM; PB3 is a threshold output, not a smooth timer
+PWM. The `CAPABILITIES` frame reports each pin's valid modes, and
+`set_pin_mode()` / `pwm_write()` reject a mode the pin does not advertise
+before any bus traffic.
 
 `read_clock()` returns the module's software RTC date/time as
 `(year, month, day, hour, minute, second)`, or `None` on a failed read. It is the
@@ -285,11 +353,11 @@ count; subtract 273.15 for °C. Both `temperature_k()` and `adc_pa5()` return
 ```python
 from qwiic_sd_expansion_py import MICROSDEXP_PIN_PA5, MICROSDEXP_PIN_PB2
 
-microSDexp.set_pin_mode(MICROSDEXP_PIN_PB2, 0)   # mode 0 = digital output
+microSDexp.set_pin_mode(MICROSDEXP_PIN_PB2, 0)   # logical ID 2: PB2 or PA6
 microSDexp.write_pin(MICROSDEXP_PIN_PB2, 1)      # level 1 = high
 microSDexp.save_pin_mode()               # persist modes + address once, when final
 
-# PA0 (0), PA1 (1) and PA4 (4) are also available:
+# PA0 (0), PA1 (1) and PA4 (4) are present on the six-pin layout:
 from qwiic_sd_expansion_py import MICROSDEXP_PIN_PA4
 microSDexp.set_pin_mode(MICROSDEXP_PIN_PA4, 4)   # analog input (AIN24)
 adc4 = microSDexp.adc_pin(MICROSDEXP_PIN_PA4)   # adc_pa5() still works
@@ -303,7 +371,7 @@ microSDexp.show_neopixels(MICROSDEXP_PIN_PA5, frame, 8)
 
 Mode/level literals are module protocol values (no named aliases): `0` in
 `set_pin_mode` = digital output; `write_pin(..., 0)` = low, `write_pin(..., 1)` = high;
-`format(0)` = automatic, `format(1)` = force FAT rebuild.
+`format(0)` = automatic, `format(1)` = force FAT, `format(2)` = force exFAT.
 
 The workspace is 256 bytes ⇒ at most 85 pixels. For custom timing use
 `bitbang_buffer()` + `bitbang_execute(MICROSDEXP_BITBANG_PROFILE_SCRIPT)`; see the
@@ -317,7 +385,7 @@ print(microSDexp.read_clock())                 # (2026, 11, 22, 14, 30, 0)
 microSDexp.set_clock_time(26, 11, 18, 12, 0, 0)  # legacy raw-byte writer
 microSDexp.change_address(0x6C)          # re-address the module (persist with save_pin_mode)
 microSDexp.reboot()
-microSDexp.format(0)                     # DESTRUCTIVE; 0 = automatic, 1 = force FAT
+microSDexp.format(0)                     # DESTRUCTIVE; 0 auto, 1 FAT, 2 exFAT
 
 if microSDexp.last_error != 0: ...
 if microSDexp.file_open: microSDexp.close()
@@ -351,6 +419,9 @@ cannot hide. `version()` returns `""` when the module does not answer;
 | 6 `INVALID` | Bad argument |
 | 7 `OVERFLOW` | Module buffers full |
 | 8 `TIMEOUT` | Operation timed out |
+| 9 `NO_CARD` | No card inserted |
+| 10 `UNSUPPORTED` | Module does not implement the command |
+| 11 `WRONG_MODE` | Module storage mode does not permit this call |
 
 ---
 
@@ -361,11 +432,14 @@ The module protocol is one command per transaction, mirrored here onto the
 plus data with a STOP, and `writeReadBlock()` sends the command and reads back
 with a repeated START.
 
-- **Write chunk:** 32 bytes by default (Linux SMBus block writes carry at most
-  32 payload bytes), 128 on CircuitPython. Override with
+- **Write chunk:** 32 bytes by default on the portable SMBus path (Linux SMBus
+  block writes carry at most 32 payload bytes) and up to 512 bytes on the raw
+  CircuitPython backend, clamped to the advertised RX block size. Override with
   `set_write_chunk_bytes(n)`.
-- **Read chunk:** 256 bytes by default — the module stages that much across its
-  two TX buffers. A port that caps a transfer lower falls back automatically.
+- **Read chunk:** 256 bytes by default, auto-sized up to 1024 bytes from the
+  advertised TX block size on the raw backend — the module stages that much
+  across its two TX buffers. A port that caps a transfer lower falls back
+  automatically.
 - **ACK-paced writes:** push until the module NACKs, then read STATUS to tell
   "buffers busy" from a card error and wait `flow_poll_ms` before retrying.
   Tune with `set_poll_interval(ms)` and `set_flow_poll_ms(ms)`.
@@ -398,6 +472,7 @@ full speed.
 | `ex9_threshold_bitbang_alert.py` | CSV logging + module-side strobe alert |
 | `ex10_pwm_fade.py` | Fade an LED from an expansion pin with module-side PWM |
 | `ex11_one_shot_files.py` | One-shot write/append helpers, no manual close |
+| `ex12_three_ways.py` | Direct file API, `I2CmicroSDVfs` facade, raw sectors via `I2CSDBlockDev` |
 | `set_clock.py` | Set the software RTC date/time, then read it back and report |
 
 ---
@@ -426,7 +501,7 @@ the raw-`busio.I2C` fast path, and the no-module path.
 |---|---|---|
 | Driver not discovered | Not importable in the `qwiic` environment | Install with `pip install qwiic_sd_expansion_py` (or `pip install .`) |
 | `begin()` returns False | Wrong address / no common GND | Scan `0x6E`–`0x6F`; common GND |
-| Card not mounted | exFAT or unformatted card | Call `format()` once — the module rebuilds the FAT in place; no PC needed |
+| Card not mounted | exFAT or unformatted card | Call `format(0)` for auto, or `format(2)` to force exFAT; no PC needed |
 | `NO_CARD` | No card inserted | Insert a card; `card_present()` reports the state |
 | Short or stale reads | Didn't wait for completion | Use the file object; the driver polls STATUS for you |
 | Short reads / NACKs on a Raspberry Pi (Pi 4 or earlier) | Broadcom BSC silicon bug with clock stretching | Add `dtoverlay=i2c-gpio` to `/boot/config.txt`, or use a Pi 5 |
@@ -501,6 +576,9 @@ unchanged and remain convenient when a failed query can simply mean "no".
 microSDexp.begin()
 print(microSDexp.diagnostics())
 ```
+
+The pin rows below are a three-pin board; a six-pin board prints PA6 and PA7
+instead of PB2 and PB3.
 
 ```text
 I2C microSD Expansion
