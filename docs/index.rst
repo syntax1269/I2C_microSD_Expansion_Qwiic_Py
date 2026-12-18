@@ -11,6 +11,8 @@ Python program opens files, writes and reads bytes, lists directories, queries
 card health and drives the module's expansion pins and bit-bang engine over
 plain I²C — with no FAT/exFAT stack, SD driver or level shifter in your code.
 
+**Where to buy:** the assembled `I²C microSD Expansion Module <https://www.tindie.com/products/uniquediscoveries/i2c-microsd-expansion-module/>`_ is available from Unique Discoveries on Tindie.
+
 .. code-block:: python
 
    import qwiic_sd_expansion_py
@@ -220,7 +222,7 @@ before ``begin()`` (unreadable fields show as ``n/a``) and does not change
 
     Source repository <https://github.com/syntax1269/I2C_microSD_Expansion_Qwiic_Py>
     Qwiic Python (transport) <https://github.com/sparkfun/Qwiic_I2C_Py>
-    Arduino port <https://i2c-microsd-expansion.readthedocs.io/>
+    Arduino port <https://i2c-microsd-expansion-arduino.readthedocs.io/>
     CircuitPython port <https://i2c-microsd-expansion-circuitpython.readthedocs.io/>
     PyPI package <https://pypi.org/project/qwiic-sd-expansion-py/>
 

@@ -22,6 +22,7 @@ power and card are known good and everything else will run.
 | `ex10_pwm_fade.py` | PWM dimming generated on the module |
 | `ex11_one_shot_files.py` | One-shot write/append helpers, no manual close |
 | `ex12_three_ways.py` | Direct file API, `I2CmicroSDVfs` facade, and raw sectors via `I2CSDBlockDev` |
+| `ex13_seek_tell.py` | `open_read_write()`, `seek()`, `tell()`, `position()`, `file_size64_checked()` and the storage-mode check |
 | `Webi2cmicroSD.py` | Wi-Fi file explorer: HTML table, upload, download, delete, JSON API |
 | `set_clock.py` | Set the software RTC so new files get a real timestamp |
 
@@ -92,3 +93,7 @@ The examples follow a few rules worth copying:
   assuming a read succeeded.
 - Put a deadline on any wait. `poll_op()` returns `ASYNC_BUSY` forever if the
   module disappears, so a loop needs a timeout as well as a poll.
+
+---
+
+**Where to buy:** the assembled [I²C microSD Expansion Module](https://www.tindie.com/products/uniquediscoveries/i2c-microsd-expansion-module/) is available from Unique Discoveries on Tindie.
