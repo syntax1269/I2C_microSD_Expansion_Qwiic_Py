@@ -2,6 +2,46 @@
 
 All notable changes to the Qwiic Python driver are documented here.
 
+## [1.0.31] - 2026-12-19
+
+### Changed
+
+- **Package metadata is project-owned.** Author and maintainer are
+  `syntax1269 <syntax1269@users.noreply.github.com>`, the development-status
+  classifier is `4 - Beta`, repository URLs point to the Qwiic driver
+  repository and the umbrella project, and vendor template URLs/support
+  addresses were removed. The README and headers state that this is an
+  independent driver, not authored, published or endorsed by SparkFun.
+
+## [1.0.30] - 2026-12-19
+
+### Changed
+
+- **Six-pin layout only.** Removed the retired legacy internal layout from
+  constants, pin tables and fallback handling. `pin_name_scheme` is always `1`
+  with the six-pin PA5, PA6, PA7, PA0, PA1, PA4 names; any other scheme value
+  is normalized to `1`. Zero-mask fallback uses six-pin masks for pin count 6
+  and reports every slot absent for any other count. A missing or invalid
+  capability frame uses scheme `1` with permissive mask `0x1F`.
+- Clarified that expansion pins are 3.3 V logic and not 5 V tolerant.
+
+## [1.0.29] - 2026-12-18
+
+### Fixed
+
+- **Pin fallback corners follow the protocol reference.** Without a
+  CAPABILITIES frame every pin allows modes 0..4 locally (permissive baseline
+  masks `1F`); a zero-mask pre-extension frame with a pin count other than 6
+  reports every pin absent.
+
+## [1.0.28] - 2026-12-18
+
+### Fixed
+
+- Legacy queries (`exists`, `is_directory`, `file_size`, `file_size64`,
+  `list_dir`) refuse locally with `INVALID` while an async operation is pending;
+  they no longer interleave a command with the pending operation.
+
 ## [1.0.27] - 2026-12-18
 
 ### Fixed
@@ -109,9 +149,9 @@ All notable changes to the Qwiic Python driver are documented here.
   `pin_name_scheme` (byte 23) and `pin_valid_modes[6]` (bytes 24–29) from the
   `CAPABILITIES` frame. New `pin_names()`, `pin_name(pin)`,
   `pin_supports_mode(pin, mode)` and `valid_mode_mask(pin)` helpers resolve the
-  board's labels and mode masks. A six-pin board reports PA5/PA6/PA7/PA0/PA1/PA4;
-  a three-pin board reports PA5/PB2/PB3/PA0/PA1/PA4. Pre-extension frames with
-  zero masks use the documented fallback by `expansion_pin_count`.
+  board's labels and mode masks. The six-pin layout reports
+  PA5/PA6/PA7/PA0/PA1/PA4. Pre-extension frames with zero masks use the
+  documented fallback by `expansion_pin_count`.
 - **Pin modes are validated against the board.** `set_pin_mode()`, `pwm_write()`
   and `adc_pin()` reject an absent pin or a mode the pin does not advertise,
   with `INVALID` and no bus traffic. On a six-pin board this rejects PWM on
@@ -119,9 +159,8 @@ All notable changes to the Qwiic Python driver are documented here.
 
 ### Changed
 
-- Documentation now describes both pin layouts, the capability-frame fields
-  and the three `FORMAT` modes. Examples use pins that are valid on both
-  layouts or explain the layout-dependent names.
+- Documentation now describes the six-pin layout, the capability-frame fields
+  and the three `FORMAT` modes.
 
 ## [1.0.22] - 2026-12-13
 
@@ -142,8 +181,8 @@ All notable changes to the Qwiic Python driver are documented here.
 - **`format()` and `begin_format()` reject an invalid mode.** A negative value
   passed the old `mode > 1` check and reached the wire as `255`; only `0`
   (auto) and `1` (force FAT) are accepted now.
-- **`bitbang_set_mode()` accepts only the pins the engine drives** (PA5, PB2,
-  PB3). Any other pin is refused with `INVALID` and no bus traffic.
+- **`bitbang_set_mode()` accepts only the pins the engine drives** (PA5, PA6,
+  PA7). Any other pin is refused with `INVALID` and no bus traffic.
 - **`valid_path()` rejects an embedded NUL**, and `read()` / `read_now()`
   refuse a negative count with `INVALID` before any bus traffic.
 - **`set_pin_mode()` rejects an out-of-range mode** (`0..4`), and `open()`
@@ -374,9 +413,8 @@ All notable changes to the Qwiic Python driver are documented here.
 ### Changed
 
 - **The package metadata no longer claims SparkFun authorship.** Author and
-  maintainer are now `syntax1269 <syntax1269@gmail.com>`; the previous
-  `info@sparkfun.com` contact came from SparkFun's own driver template, not from
-  this project.
+  maintainer are now `syntax1269 <syntax1269@gmail.com>`; the previous vendor
+  support contact came from SparkFun's driver template, not from this project.
 - **Distribution name is `qwiic_sd_expansion_py`** (was
   `sparkfun_qwiic_sd_expansion_py`). The module that is imported was already
   `qwiic_sd_expansion_py`, so no code changes: imports, examples and the Qwiic
@@ -407,7 +445,7 @@ All notable changes to the Qwiic Python driver are documented here.
 - **`pwm_write(pin, duty)`** — raw duty `0..255` for a pin already in
   `MICROSDEXP_PIN_MODE_PWM_OUTPUT`. `write_pin()` now passes its value through
   unchanged instead of coercing it to `0/1`, so PWM works through either method.
-  PA0 is rejected; PB3 is threshold-only. New `examples/ex10_pwm_fade.py`.
+  PA0 is rejected; PA7 is threshold-only. New `examples/ex10_pwm_fade.py`.
 - Wire constants and methods for the new firmware commands:
   `MICROSDEXP_CMD_MODULE_CLOCK` (`0x1B`), `MICROSDEXP_CMD_PIN_MODE_READ`
   (`0x1E`) and `MICROSDEXP_CMD_VOLUME_NAME` (`0x1F`).
@@ -415,7 +453,7 @@ All notable changes to the Qwiic Python driver are documented here.
   `firmware_clock_hz()` is now a deprecated alias of it; neither parses the
   banner any more.
 - **`pin_mode(pin_id)`** / **`pin_modes()`** — read the configured mode (0..4)
-  of one or all six expansion pins (PA5, PB2, PB3, PA0, PA1, PA4) from a single
+  of one or all six expansion pins (PA5, PA6, PA7, PA0, PA1, PA4) from a single
   `0x1E` read; pins absent on the board report `0xFF` / `None`.
 - **`volume_name()`** — read the NUL-terminated FAT volume label (`0x1F`).
 - **`MICROSDEXP_CMD_CLOCK` (`0x0E`)** — the current firmware makes the clock
@@ -450,7 +488,7 @@ All notable changes to the Qwiic Python driver are documented here.
 ### Added (expansion pins)
 
 - Pin IDs `MICROSDEXP_PIN_PA0` (0), `PA1` (1), `PA4` (4) and reserved `PF7` (7)
-  join PA5/PB2/PB3; `set_pin_mode` / `write_pin` dispatch to commands
+  join PA5/PA6/PA7; `set_pin_mode` / `write_pin` dispatch to commands
   `0x32`–`0x38`. New `adc_pin(pin)` reads PA5 or PA4.
 
 ### Added

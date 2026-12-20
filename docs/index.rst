@@ -63,7 +63,8 @@ One file can be open per module at a time. ``close()`` and ``sync()`` are a
 committed-data barrier: they return after the module reports the bytes written
 to the card, so a clean restart sees them. They are **not** a power-failure
 transaction guarantee — the card may still be finishing internal flash work, and
-a cut during a directory or FAT metadata update can damage the filesystem. Use
+a cut during a directory or FAT metadata update can damage the filesystem and
+may require filesystem repair or a reformat. Use
 the staged, checksummed pattern in ``ex7_config_save_load.py`` for settings that
 must survive an unclean cut.
 
@@ -144,16 +145,17 @@ whether a card is inserted; the module also refuses card commands while none is.
 Expansion pins and NeoPixel
 ---------------------------
 
-The board layout decides the pin names and modes. A three-pin board exposes
-PA5, PB2 and PB3: PA5 has digital, PWM and ADC; PB2 has digital and PWM; PB3
-has digital and threshold PWM. A six-pin board exposes PA5, PA6, PA7, PA0, PA1
-and PA4: PA5 and PA4 have digital, PWM and ADC; PA6 and PA7 have digital and
-analog input but no PWM; PA0 is digital only; PA1 has digital and PWM. The ADC
-read commands exist for PA5 and PA4 only.
+The six-pin layout is the only supported layout: PA5, PA6, PA7, PA0, PA1 and
+PA4. PA5 and PA4 have digital, PWM and ADC; PA6 and PA7 have digital and analog
+input but no PWM; PA0 is digital only; PA1 has digital and PWM. The ADC read
+commands exist for PA5 and PA4 only.
 
-The ``CAPABILITIES`` frame reports ``pin_name_scheme`` and a valid-mode mask for
-every pin. ``pin_names()``, ``pin_name()`` and ``pin_supports_mode()`` expose
-that data, and the driver rejects an invalid mode before any bus traffic.
+The ``CAPABILITIES`` frame reports ``pin_name_scheme`` (always ``1``) and a
+valid-mode mask for every pin. ``pin_names()``, ``pin_name()`` and
+``pin_supports_mode()`` expose that data, and the driver rejects an invalid
+mode before any bus traffic. Without a valid capability frame, scheme ``1``
+and mask ``1F`` for every slot allow modes 0..4 locally; a zero-mask
+pre-extension frame with a pin count other than 6 reports every pin absent.
 
 .. code-block:: python
 
@@ -259,7 +261,9 @@ submit a command without waiting;
 and returns ``ASYNC_BUSY``, ``ASYNC_OK`` or a module error. ``write_now`` and
 ``read_now`` move only what fits right now (zero or empty means "try again"),
 and ``committed_bytes`` reports the commit counter. Only one operation may be
-pending at a time, and the blocking API is unchanged.
+pending at a time. While an async operation is pending, synchronous queries and
+``list_dir()`` are refused locally with ``INVALID`` and send no bus traffic. The
+blocking API is unchanged.
 
 Building these docs locally
 ---------------------------

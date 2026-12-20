@@ -64,6 +64,8 @@ class MockMicroSDExp(object):
         self._size64_override = None
         self.read_primes = 0
         self._tell_read_len = None
+        self.hold_ops = False
+        self._held = None
         self._size64_read_len = None
         self._op_done = 0
         self._state = protocol.MICROSDEXP_ST_IDLE
@@ -82,14 +84,14 @@ class MockMicroSDExp(object):
         self._list_payload = b""
         self._list_pos = 0
         self._pa5_mode = 0
-        self._pb2_mode = 0
-        self._pb3_mode = 0
+        self._pa6_mode = 0
+        self._pa7_mode = 0
         self._eeprom_saved = False
-        # CAPABILITIES pin metadata (bytes 23..29). The default is a
-        # three-pin board; tests can switch to a six-pin layout.
-        self.pin_count = 3
-        self.pin_name_scheme = 0
-        self.pin_valid_modes = (0x1F, 0x0F, 0x0F, 0x00, 0x00, 0x00)
+        # CAPABILITIES pin metadata (bytes 23..29). The default is the
+        # six-pin layout; tests can inject other raw frames.
+        self.pin_count = 6
+        self.pin_name_scheme = 1
+        self.pin_valid_modes = (0x1F, 0x1D, 0x1D, 0x0D, 0x0F, 0x1F)
         self.storage_mode = 0  # CAPABILITIES byte 21: 0 = file, 1 = raw block
         self._format_modes = []
         # CMD 0x0E is bidirectional: write [year-2000, M, D, h, m, s], read the
@@ -124,6 +126,10 @@ class MockMicroSDExp(object):
         return p
 
     def _bump(self, result=None):
+        if self.hold_ops:
+            self._held = result
+            self._error = protocol.MICROSDEXP_ERR_NONE
+            return
         self._error = protocol.MICROSDEXP_ERR_NONE
         self._op_done = (self._op_done + 1) & 0xFF
         # completeOp() latches ST_COMPLETE and failOp() ST_ERROR; read and
@@ -137,6 +143,12 @@ class MockMicroSDExp(object):
         if result is not None:
             self._pending_result = result
             self._committed = result
+
+    def release_held(self):
+        self.hold_ops = False
+        held = self._held
+        self._held = None
+        self._bump(held)
 
     def set_pin_layout(self, pin_count, pin_name_scheme, pin_valid_modes):
         """Set CAPABILITIES pin count, name scheme and six valid-mode masks."""
@@ -232,8 +244,8 @@ class MockMicroSDExp(object):
             return
         set_mode_slots = {
             protocol.MICROSDEXP_CMD_PA5_SET_MODE: (0, "_pa5_mode"),
-            protocol.MICROSDEXP_CMD_PB2_SET_MODE: (1, "_pb2_mode"),
-            protocol.MICROSDEXP_CMD_PB3_SET_MODE: (2, "_pb3_mode"),
+            protocol.MICROSDEXP_CMD_PA6_SET_MODE: (1, "_pa6_mode"),
+            protocol.MICROSDEXP_CMD_PA7_SET_MODE: (2, "_pa7_mode"),
             protocol.MICROSDEXP_CMD_PA0_SET_MODE: (3, "_pa0_mode"),
             protocol.MICROSDEXP_CMD_PA1_SET_MODE: (4, "_pa1_mode"),
             protocol.MICROSDEXP_CMD_PA4_SET_MODE: (5, "_pa4_mode"),
@@ -247,16 +259,16 @@ class MockMicroSDExp(object):
             return
         if cmd in (
             protocol.MICROSDEXP_CMD_PA5_CONTROL,
-            protocol.MICROSDEXP_CMD_PB2_CONTROL,
-            protocol.MICROSDEXP_CMD_PB3_CONTROL,
+            protocol.MICROSDEXP_CMD_PA6_CONTROL,
+            protocol.MICROSDEXP_CMD_PA7_CONTROL,
             protocol.MICROSDEXP_CMD_PA0_CONTROL,
             protocol.MICROSDEXP_CMD_PA1_CONTROL,
             protocol.MICROSDEXP_CMD_PA4_CONTROL,
         ):
             mode = {
                 protocol.MICROSDEXP_CMD_PA5_CONTROL: self._pa5_mode,
-                protocol.MICROSDEXP_CMD_PB2_CONTROL: self._pb2_mode,
-                protocol.MICROSDEXP_CMD_PB3_CONTROL: self._pb3_mode,
+                protocol.MICROSDEXP_CMD_PA6_CONTROL: self._pa6_mode,
+                protocol.MICROSDEXP_CMD_PA7_CONTROL: self._pa7_mode,
                 protocol.MICROSDEXP_CMD_PA0_CONTROL: getattr(self, "_pa0_mode", 0),
                 protocol.MICROSDEXP_CMD_PA1_CONTROL: getattr(self, "_pa1_mode", 0),
                 protocol.MICROSDEXP_CMD_PA4_CONTROL: getattr(self, "_pa4_mode", 0),
@@ -545,8 +557,8 @@ class MockMicroSDExp(object):
             data = bytes(
                 (
                     self._pa5_mode,
-                    self._pb2_mode,
-                    self._pb3_mode,
+                    self._pa6_mode,
+                    self._pa7_mode,
                     getattr(self, "_pa0_mode", 0xFF),
                     getattr(self, "_pa1_mode", 0xFF),
                     getattr(self, "_pa4_mode", 0xFF),
@@ -560,7 +572,7 @@ class MockMicroSDExp(object):
             return bytes((0x78, 0x56, 0x00))
         elif cmd == protocol.MICROSDEXP_CMD_ADC_READ_PA5:
             data = bytes([0x34, 0x12, 0x00])
-        elif cmd == protocol.MICROSDEXP_CMD_ADC_READ_PB3:
+        elif cmd == protocol.MICROSDEXP_CMD_ADC_READ_PA7:
             data = b"\xff"
         elif cmd == protocol.MICROSDEXP_CMD_CARD_PRESENT:
             data = b"\x00" if not getattr(self, "_card_present", True) else b"\x01"
