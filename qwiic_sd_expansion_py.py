@@ -69,7 +69,7 @@ import time
 import qwiic_i2c
 
 # Host-library version (kept in sync with setup.py and the other ports).
-__version__ = "1.0.31"
+__version__ = "1.0.32"
 
 # ---- Non-blocking API types ----------------------------------------------
 ASYNC_IOERR = -2   # STATUS read failed
@@ -992,11 +992,11 @@ class QwiicSDExpansion(object):
 
     def set_flow_poll_ms(self, ms):
         """
-        Set the pause after a WRITE NACK, before the retry (default 2 ms).
+        Set the pause after a WRITE NACK, before the retry (default 1 ms).
 
         A NACK from CMD_WRITE means both module RX blocks are still busy
         draining to the card. Lower it when the card drains a block faster
-        than 2 ms; raise it on a slow bus to spend less time retrying.
+        than 1 ms; raise it on a slow bus to spend less time retrying.
 
         :param ms: Retry pause in milliseconds
         :type ms: int
@@ -1329,11 +1329,11 @@ class QwiicSDExpansion(object):
         while (time.monotonic() - t0) < limit:
             st = self.read_status()
             if st is not None:
-                if st.result >= target:
-                    return True
                 if st.state == MICROSDEXP_ST_ERROR:
                     self._last_error = MicroSDExpError.CARD_ERR
                     return False
+                if st.result >= target:
+                    return True
             time.sleep(self._poll_ms / 1000.0)
         self._last_error = MicroSDExpError.TIMEOUT
         return False
@@ -2812,9 +2812,16 @@ class QwiicSDExpansion(object):
         if (not self._file_open or self._append_mode or self._read_only
                 or self._read_started):
             return True
+        if self._written == 0 and self._last_error != MicroSDExpError.OK:
+            # Nothing to commit; keep the error from the failed metadata op
+            # instead of replacing it with a stale module ERROR state.
+            return True
         target = self._base_written + self._written
         ok = self.wait_for_committed(target)
-        self._last_error = MicroSDExpError.OK if ok else MicroSDExpError.TIMEOUT
+        if ok:
+            self._last_error = MicroSDExpError.OK
+        elif self._last_error == MicroSDExpError.OK:
+            self._last_error = MicroSDExpError.TIMEOUT
         return ok
 
     def close(self):

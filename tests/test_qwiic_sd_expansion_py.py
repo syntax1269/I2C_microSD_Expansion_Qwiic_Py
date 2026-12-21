@@ -936,6 +936,30 @@ class TestFileApi(unittest.TestCase):
         done = bus.microSDexp._op_done
         self.assertEqual(microSDexp.wait_for_op_complete(done - 1), 0)
 
+    def test_sync_card_error_with_result_at_target(self):
+        dev, bus = make_device()
+        self.assertTrue(dev.begin())
+        self.assertTrue(dev.open_write("SYNCERR1.BIN"))
+        self.assertEqual(dev.write(b"data"), 4)
+        bus.microSDexp._state = qwiic_sd_expansion_py.MICROSDEXP_ST_ERROR
+        bus.microSDexp._pending_result = 1 << 20
+        self.assertFalse(dev.sync())
+        self.assertEqual(
+            dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.CARD_ERR
+        )
+
+    def test_sync_preserves_card_error_when_result_below_target(self):
+        dev, bus = make_device()
+        self.assertTrue(dev.begin())
+        self.assertTrue(dev.open_write("SYNCERR2.BIN"))
+        self.assertEqual(dev.write(b"data"), 4)
+        bus.microSDexp._state = qwiic_sd_expansion_py.MICROSDEXP_ST_ERROR
+        bus.microSDexp._pending_result = 0
+        self.assertFalse(dev.sync())
+        self.assertEqual(
+            dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.CARD_ERR
+        )
+
     def test_format(self):
         microSDexp, bus = make_device()
         bus.microSDexp.seed_file("OLD.TXT", b"x")
@@ -1731,6 +1755,15 @@ class TestAsyncStateConsistency(unittest.TestCase):
         dev, bus = make_device()
         bus.microSDexp._files["PRE.TXT"] = bytearray(b"x")
         self.assertTrue(dev.begin())
+
+        class _Caps(object):
+            features_a = qwiic_sd_expansion_py.MICROSDEXP_CAP_BLOCK_MODE
+            features_b = qwiic_sd_expansion_py.MICROSDEXP_CAPB_BLOCK_MODE_PERSIST
+            current_storage_mode = 0
+            max_file_name = 255
+
+        dev._caps = _Caps()
+        dev._caps_ok = True
         bus.microSDexp.hold_ops = True
         op = AsyncOp()
         self.assertTrue(dev.begin_open_write("PENDING.TXT", op))
@@ -1747,6 +1780,17 @@ class TestAsyncStateConsistency(unittest.TestCase):
         self.assertEqual(dev.last_error, wrong)
         self.assertEqual(dev.list_dir("/"), [])
         self.assertEqual(dev.last_error, wrong)
+        for call in (
+            lambda: dev.open_write("OTHER.TXT"),
+            lambda: dev.open_read("OTHER.TXT"),
+            lambda: dev.open_read_write("OTHER.TXT"),
+            lambda: dev.seek(0),
+            lambda: dev.format(0),
+            lambda: dev.set_block_mode(0),
+            lambda: dev.close(),
+        ):
+            self.assertFalse(call())
+            self.assertEqual(dev.last_error, wrong)
         self.assertEqual(bus.microSDexp.transactions, before)
         self.assertTrue(dev._async_pending)
         bus.microSDexp.release_held()
@@ -1879,6 +1923,17 @@ class TestSeekTell(unittest.TestCase):
         # RDWR handle: past EOF refused too.
         self.assertTrue(dev.open_read_write("WF.TXT"))
         self.assertFalse(dev.seek(5))
+        self.assertEqual(dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.INVALID)
+        self.assertTrue(dev.close())
+
+    def test_zero_write_sync_preserves_failed_seek_error(self):
+        dev, _bus = make_device()
+        self.assertTrue(dev.begin())
+        self.assertTrue(dev.write_text("ZS.TXT", "x"))
+        self.assertTrue(dev.open_read_write("ZS.TXT"))
+        self.assertFalse(dev.seek(2))
+        self.assertEqual(dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.INVALID)
+        self.assertTrue(dev.sync())
         self.assertEqual(dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.INVALID)
         self.assertTrue(dev.close())
 
@@ -2237,6 +2292,17 @@ class TestCapabilityAndPathContract(unittest.TestCase):
         self.assertFalse(caps.pin_supports_mode(
             qwiic_sd_expansion_py.MICROSDEXP_PIN_PA6, 1))
 
+        # Non-zero masks win over pin count; any scheme byte normalizes to 1.
+        edge_masks = (0x1F, 0x1D, 0x0F, 0x07, 0x03, 0x01)
+        bus = mock_qwiic.MockI2CDriver()
+        bus.microSDexp.set_pin_layout(2, 7, edge_masks)
+        dev = QwiicSDExpansion(i2c_driver=bus)
+        self.assertTrue(dev.begin())
+        edge_caps = dev.capabilities()
+        self.assertIsNotNone(edge_caps)
+        self.assertEqual(edge_caps.pin_name_scheme, 1)
+        self.assertEqual(edge_caps.pin_valid_modes, edge_masks)
+
         # Absent optional bits refuse raw access locally with no bus write.
         bus = mock_qwiic.MockI2CDriver()
         bus.microSDexp.storage_mode = 0
@@ -2337,6 +2403,10 @@ class TestSharedScenarios(unittest.TestCase):
         """reboot-pending: reboot and abandoned async state clear pending work and caps."""
         self._run("TestQwiicContract", "test_reboot_invalidates_capability_cache")
         self._run("TestQwiicContract", "test_async_abandonment_recovers")
+
+    def test_scenario_pending_query_refusal(self):
+        """pending-query-refusal: pending async op refuses queries and sync file calls."""
+        self._run("TestAsyncStateConsistency", "test_pending_async_refuses_legacy_queries")
 
     def test_scenario_mode_switch(self):
         """mode-switch: storage-mode guard refuses file calls and same-mode switch is a no-op."""
