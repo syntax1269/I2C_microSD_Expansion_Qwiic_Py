@@ -61,6 +61,15 @@ rate; there is no per-module bus speed.
 `open_read_write()` prime the read stream lazily on the first `read()` or
 `read_now()`, so `seek()` can be called before reading.
 
+`sync()` waits for committed bytes without closing. With a writable streaming
+handle and zero bytes written in the session, it returns `True` without polling
+and keeps a latched error. While an async operation is pending, `sync()`
+returns `False` with `INVALID` and sends no transaction. In revision 2,
+`exists`, `is_directory`, `file_size` and `file_size64` refuse locally with
+`INVALID` and no I²C traffic while a writable streaming handle is open so they
+cannot replace the commit counter in `STATUS.result`. Read-only and append
+handles may query; queries leave the file cursor and read stream intact.
+
 ### File positioning and 64-bit sizes (firmware v19.12+)
 
 | Method | Behaviour |
@@ -127,6 +136,27 @@ of at least 512 MiB.
 
 ### VFS facade and raw block mode
 
+#### VFS support table
+
+| Operation | Contract |
+|---|---|
+| `mount(readonly=False, mkfs=False)` | `mkfs=True` raises `ENOTSUP`; open file raises `EMFILE`; raw mode raises `EINVAL`. |
+| `umount()` | Closes an open facade handle and releases the guard. |
+| `open(path, mode)` | Modes `r/rb/w/wb/a/ab`; other modes `EINVAL`; read-only write `EROFS`; second open `EMFILE`; raw mode `EINVAL`. |
+| `ilistdir`, `listdir`, `stat`, `statvfs` | Supported; raw mode raises `EINVAL`; missing path raises `ENOENT`; unmounted card `EIO`. |
+| `mkdir`, `remove`, `rmdir` | Supported; raw mode raises `EINVAL`. |
+| `rename` | Raises `ENOTSUP`. |
+| `sync` | Supported; failed driver sync raises `EIO`; raw mode `EINVAL`. |
+| `ioctl(1/2/3)` | Mode check/unmount/sync; all other ops raise `ENOTSUP`. |
+| File handle | `read`, `readinto`, `write`, `flush`, `close`, context manager; one open file at a time. |
+
+Exception mapping: `ENOENT` missing file/no card, `EROFS` read-only mount,
+`EMFILE` second open/busy, `ENOTSUP` rename/mkfs/ioctl, `EIO` driver/bus/sync/
+flush/close failure, `EINVAL` raw mode/invalid mode or path. A failed `flush` or
+`close` raises `EIO`, marks the handle closed and releases the host guard; data
+beyond the committed prefix is not guaranteed, so reopen and verify before
+retrying. See the [shared VFS facade contract](https://github.com/syntax1269/I2C-microSD-Expansion/blob/main/docs/vfs-facade.md).
+
 See the [raw block mode guide](https://github.com/syntax1269/I2C-microSD-Expansion/blob/main/docs/raw-block-mode.md) for the mode-switch contract, destructive-write warnings and recovery.
 
 `I2CmicroSDVfs(microSDexp)` exposes `mount()`, `umount()`, `open()`, `ilistdir()`,
@@ -188,3 +218,8 @@ and `MICROSDEXP_CAPB_BLOCK_MODE_PERSIST`), pin IDs (`MICROSDEXP_PIN_PA5=5`, `_PA
 (`MICROSDEXP_BITBANG_PROFILE_NEOPIXEL=1`, `_SCRIPT=2`), FAT types, STATUS
 states/errors, and `__version__`. They are the same numbers on every host
 port; see the [Protocol Reference](../wiki/Protocol-Reference.md).
+
+
+## Ownership and concurrency
+
+Multiple modules at different addresses on one bus are supported with separate `QwiicSDExpansion` instances. One active host controller owns each module/address; one active file session and one async operation are allowed per module. The library supplies no shared-bus lock across instances: CPython threads must serialize shared-bus access with an application lock, never call from an ISR, and do not make concurrent or reentrant calls on the same instance. See the [central contract](https://github.com/syntax1269/I2C-microSD-Expansion/blob/main/docs/concurrency-and-ownership.md).

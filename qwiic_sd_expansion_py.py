@@ -69,7 +69,7 @@ import time
 import qwiic_i2c
 
 # Host-library version (kept in sync with setup.py and the other ports).
-__version__ = "1.0.32"
+__version__ = "1.0.33"
 
 # ---- Non-blocking API types ----------------------------------------------
 ASYNC_IOERR = -2   # STATUS read failed
@@ -1524,8 +1524,18 @@ class QwiicSDExpansion(object):
             return False
         return self._legacy_op(MICROSDEXP_CMD_REMOVE_FILE, path)[0] == 0
 
+    def _reject_metadata_query_during_write(self):
+        """Refuse metadata queries while a writable stream owns the latch."""
+        if (self._file_open and not self._append_mode
+                and not self._read_only and not self._read_started):
+            self._last_error = MicroSDExpError.INVALID
+            return True
+        return False
+
     def exists_checked(self, path):
         """Return (ok, exists). ``ok`` is False on I2C/card/path error."""
+        if self._reject_metadata_query_during_write():
+            return (False, False)
         if not self.valid_path(path):
             return (False, False)
         err, res = self._legacy_op(MICROSDEXP_CMD_FILE_EXISTS, path, want_result=True)
@@ -1537,6 +1547,8 @@ class QwiicSDExpansion(object):
 
     def file_size_checked(self, path):
         """Return (ok, size_bytes). ``ok`` distinguishes 0 bytes from an error."""
+        if self._reject_metadata_query_during_write():
+            return (False, 0)
         if not self.valid_path(path):
             return (False, 0)
         err, res = self._legacy_op(MICROSDEXP_CMD_FILE_SIZE, path, want_result=True)
@@ -1553,6 +1565,8 @@ class QwiicSDExpansion(object):
         is the authoritative size query above 4 GiB. A missing file returns
         (True, 0), the same convention as `0x05`.
         """
+        if self._reject_metadata_query_during_write():
+            return (False, 0)
         if not self._guard_file_mode():
             return (False, 0)
         if self._async_pending:
@@ -1592,6 +1606,8 @@ class QwiicSDExpansion(object):
 
     def is_directory_checked(self, path):
         """Return (ok, is_directory). ``ok`` is False on error."""
+        if self._reject_metadata_query_during_write():
+            return (False, False)
         if not self.valid_path(path):
             return (False, False)
         err, res = self._legacy_op(MICROSDEXP_CMD_IS_DIRECTORY, path, want_result=True)
@@ -1884,7 +1900,10 @@ class QwiicSDExpansion(object):
     def _async_submit_open(self, cmd, path, op, kind):
         if not self._guard_file_mode():
             return False
-        if self._async_pending or not self.valid_path(path):
+        if self._async_pending:
+            self._last_error = MicroSDExpError.INVALID
+            return False
+        if not self.valid_path(path):
             return False
         st = self.read_status()
         if st is None:
@@ -2803,6 +2822,12 @@ class QwiicSDExpansion(object):
         """
         Wait until every byte written so far is committed to the card.
 
+        Returns `True` when committed without closing. With a writable
+        streaming handle and zero bytes written in this session, a latched
+        error is kept and `True` is returned without polling. While an async
+        operation is pending, returns `False` with `INVALID` and sends no
+        transaction; this call is refused locally.
+
         :return: `True` when the data is on the card
         :rtype: bool
         """
@@ -2813,8 +2838,8 @@ class QwiicSDExpansion(object):
                 or self._read_started):
             return True
         if self._written == 0 and self._last_error != MicroSDExpError.OK:
-            # Nothing to commit; keep the error from the failed metadata op
-            # instead of replacing it with a stale module ERROR state.
+            # Nothing to commit; keep the latched error instead of replacing
+            # it with a stale module ERROR state.
             return True
         target = self._base_written + self._written
         ok = self.wait_for_committed(target)
@@ -3708,6 +3733,13 @@ class _VfsFile(object):
     def flush(self):
         self._check_open()
         if self._writable and not self._inner.sync():
+            self._closed = True
+            try:
+                self._inner.close()
+            except Exception:
+                pass
+            finally:
+                self._vfs._file_in_use = False
             raise OSError(_VFS_EIO, "flush failed")
 
     def close(self):

@@ -19,7 +19,8 @@ The same API and the same `microSDexp` instance name are available in the
 and [CircuitPython](https://github.com/syntax1269/I2C_microSD_Expansion_CircuitPython)
 ports. The [MicroPython](https://github.com/syntax1269/I2C_microSD_Expansion_MicroPython),
 [ESP-IDF](https://github.com/syntax1269/I2C_microSD_Expansion_ESP-IDF) and
-[Zephyr](https://github.com/syntax1269/I2C_microSD_Expansion_Zephyr) ports
+[Zephyr](https://github.com/syntax1269/I2C_microSD_Expansion_Zephyr) and
+[ESPHome](https://github.com/syntax1269/I2C-microSD-Expansion_ESPHome) ports
 expose the same wire protocol.
 
 **Where to buy:** the assembled [I²C microSD Expansion Module](https://www.tindie.com/products/uniquediscoveries/i2c-microsd-expansion-module/) is available from Unique Discoveries on Tindie.
@@ -674,3 +675,8 @@ This port is owned and maintained solely by [syntax1269](https://github.com/synt
 ## License
 
 MIT. See [LICENSE](https://github.com/syntax1269/I2C_microSD_Expansion_Qwiic_Py/blob/main/LICENSE). Not affiliated with the SD Association.
+
+
+## Ownership and concurrency
+
+Multiple modules at different addresses on one bus are supported with separate `QwiicSDExpansion` instances. One active host controller owns each module/address; one active file session and one async operation are allowed per module. The library supplies no shared-bus lock across instances: CPython threads must serialize shared-bus access with an application lock, never call from an ISR, and do not make concurrent or reentrant calls on the same instance. See the [central contract](https://github.com/syntax1269/I2C-microSD-Expansion/blob/main/docs/concurrency-and-ownership.md) for the per-port matrix.

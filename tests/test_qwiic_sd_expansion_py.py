@@ -264,9 +264,9 @@ class TestQwiicContract(unittest.TestCase):
         self.assertFalse(dev.rmdir("DIR"))
         self.assertFalse(dev.remove("B.TXT"))
         self.assertEqual(dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.INVALID)
-        # Read-only queries are still allowed.
-        ok, present = dev.exists_checked("B.TXT")
-        self.assertTrue(ok and present)
+        # Metadata queries are refused locally while a writable stream is open.
+        self.assertIs(dev.exists("B.TXT"), False)
+        self.assertEqual(dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.INVALID)
 
         r = dev.open("B.TXT", "r")
         self.assertEqual(r.read(8), b"BBBB")
@@ -274,6 +274,8 @@ class TestQwiicContract(unittest.TestCase):
         chk = dev.open("A.TXT", "r")
         self.assertEqual(chk.read(16), b"PAYLOAD")
         chk.close()
+        ok, present = dev.exists_checked("B.TXT")
+        self.assertTrue(ok and present)
 
 
 class TestClock(unittest.TestCase):
@@ -359,6 +361,48 @@ class TestFileApi(unittest.TestCase):
         self.assertEqual(r.read(32), b"HELLO-WORLD")
         self.assertEqual(r.read(8), b"")
         r.close()
+
+    def test_metadata_queries_refused_during_write_session(self):
+        dev, bus = make_device()
+        self.assertTrue(dev.begin())
+        self.assertTrue(dev.open_write("/X.TXT"))
+        self.assertEqual(dev.write(b"ABCD"), 4)
+        before = bus.microSDexp.transactions
+        wrong = qwiic_sd_expansion_py.MicroSDExpError.INVALID
+        self.assertIs(dev.exists("/X.TXT"), False)
+        self.assertEqual(dev.last_error, wrong)
+        self.assertEqual(dev.file_size("/X.TXT"), 0)
+        self.assertEqual(dev.last_error, wrong)
+        self.assertEqual(dev.file_size64("/X.TXT"), 0)
+        self.assertEqual(dev.last_error, wrong)
+        self.assertIs(dev.is_directory("/X.TXT"), False)
+        self.assertEqual(dev.last_error, wrong)
+        self.assertEqual(bus.microSDexp.transactions, before)
+        self.assertTrue(dev.sync())
+        self.assertEqual(dev.write(b"EF"), 2)
+        self.assertTrue(dev.close())
+        self.assertTrue(dev.open_read("/X.TXT"))
+        self.assertEqual(dev.file_size64("/X.TXT"), 6)
+        self.assertEqual(dev.read(6), b"ABCDEF")
+        self.assertTrue(dev.close())
+
+    def test_metadata_queries_allowed_on_read_and_after_failed_query(self):
+        dev, bus = make_device()
+        self.assertTrue(dev.begin())
+        self.assertTrue(dev.write_text("READ.TXT", "READ"))
+        self.assertTrue(dev.open_read("READ.TXT"))
+        self.assertIs(dev.exists("READ.TXT"), True)
+        self.assertEqual(dev.file_size("READ.TXT"), 4)
+        self.assertIs(dev.is_directory("READ.TXT"), False)
+        self.assertEqual(dev.file_size64("READ.TXT"), 4)
+        self.assertEqual(dev.read(2), b"RE")
+        bus.microSDexp.nack_cmds = [qwiic_sd_expansion_py.MICROSDEXP_CMD_FILE_SIZE]
+        self.assertEqual(dev.file_size_checked("READ.TXT"), (False, 0))
+        self.assertNotEqual(
+            dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.OK
+        )
+        self.assertEqual(dev.read(2), b"AD")
+        self.assertTrue(dev.close())
 
     def test_non_ascii_path_roundtrip(self):
         # Protocol 9.1: non-ASCII names are UTF-8 on the wire and are never
@@ -1208,6 +1252,103 @@ class TestFileApi(unittest.TestCase):
         self.assertEqual(cm.exception.args[0], 22)
         vfs.umount()
 
+    def test_vfs_support_table(self):
+        """Pin every supported VFS operation and documented OSError mapping."""
+        dev, _bus = make_device()
+        self.assertTrue(dev.begin())
+        vfs = qwiic_sd_expansion_py.I2CmicroSDVfs(dev)
+
+        def expect(errno, fn):
+            with self.assertRaises(OSError) as cm:
+                fn()
+            self.assertEqual(cm.exception.args[0], errno)
+
+        expect(95, lambda: vfs.mount(mkfs=True))
+        expect(95, lambda: vfs.rename("/A.TXT", "/B.TXT"))
+        expect(95, lambda: vfs.ioctl(99))
+        vfs.mount()
+        for bad_mode in ("x", "r+", "w+", "a+"):
+            expect(22, lambda m=bad_mode: vfs.open("/A.TXT", m))
+        vfs.mount(readonly=True)
+        expect(30, lambda: vfs.open("/A.TXT", "w"))
+        vfs.mount()
+
+        with vfs.open("/S.TXT", "w") as handle:
+            self.assertEqual(handle.write(b"hi"), 2)
+            handle.flush()
+            self.assertTrue(handle.writable())
+            self.assertFalse(handle.readable())
+        with vfs.open("/S.TXT", "a") as handle:
+            self.assertEqual(handle.write(b"!"), 1)
+        with vfs.open("/S.TXT", "rb") as handle:
+            buf = bytearray(1)
+            self.assertEqual(handle.readinto(buf), 1)
+            self.assertEqual(bytes(buf), b"h")
+            self.assertEqual(handle.read(), b"i!")
+        holder = vfs.open("/S.TXT", "r")
+        expect(24, lambda: vfs.open("/S.TXT", "r"))
+        holder.close()
+        self.assertEqual(vfs.listdir("/"), ["S.TXT"])
+        self.assertEqual(list(vfs.ilistdir("/"))[0][0], "S.TXT")
+        self.assertEqual(vfs.stat("/S.TXT")[0], 0x8000)
+        self.assertEqual(vfs.statvfs("/")[0], 512)
+        vfs.mkdir("/D")
+        vfs.rmdir("/D")
+        vfs.remove("/S.TXT")
+        vfs.sync()
+        self.assertEqual(vfs.ioctl(1), 0)
+        self.assertEqual(vfs.ioctl(3), 0)
+
+        handle = vfs.open("/F.TXT", "w")
+        handle.write(b"a")
+        original_sync = handle._inner.sync
+        handle._inner.sync = lambda: False
+        expect(5, handle.flush)
+        handle._inner.sync = original_sync
+        self.assertTrue(handle.closed)
+        self.assertFalse(vfs._file_in_use)
+        with vfs.open("/F.TXT", "r") as reopened:
+            self.assertEqual(reopened.read(), b"a")
+
+        handle = vfs.open("/C.TXT", "w")
+        handle.write(b"c")
+        original_close = handle._inner.close
+
+        def bad_close():
+            original_close()
+            return False
+
+        handle._inner.close = bad_close
+        expect(5, handle.close)
+        self.assertTrue(handle.closed)
+        self.assertFalse(vfs._file_in_use)
+        with vfs.open("/C.TXT", "r") as reopened:
+            self.assertEqual(reopened.read(), b"c")
+        vfs.remove("/F.TXT")
+        vfs.remove("/C.TXT")
+
+        saved_caps = dev._caps
+
+        class _Caps(object):
+            current_storage_mode = 1
+            max_file_name = 255
+
+        dev._caps = _Caps()
+        for action in (
+            lambda: vfs.mount(),
+            lambda: vfs.open("/X.TXT", "r"),
+            lambda: vfs.listdir("/"),
+            lambda: list(vfs.ilistdir("/")),
+            lambda: vfs.stat("/"),
+            lambda: vfs.statvfs("/"),
+            lambda: vfs.mkdir("/X"),
+            lambda: vfs.remove("/X.TXT"),
+            lambda: vfs.rmdir("/X"),
+            lambda: vfs.sync(),
+        ):
+            expect(22, action)
+        dev._caps = saved_caps
+        self.assertEqual(vfs.ioctl(2), 0)
 
     def test_raw_mode_guard(self):
         """Cached raw-mode frame rejects file-tier calls with WRONG_MODE."""
@@ -1787,6 +1928,7 @@ class TestAsyncStateConsistency(unittest.TestCase):
             lambda: dev.seek(0),
             lambda: dev.format(0),
             lambda: dev.set_block_mode(0),
+            lambda: dev.sync(),
             lambda: dev.close(),
         ):
             self.assertFalse(call())
@@ -1795,8 +1937,10 @@ class TestAsyncStateConsistency(unittest.TestCase):
         self.assertTrue(dev._async_pending)
         bus.microSDexp.release_held()
         self.assertEqual(dev.poll_op(op), qwiic_sd_expansion_py.ASYNC_OK)
-        self.assertEqual(dev.exists_checked("PRE.TXT"), (True, True))
+        self.assertEqual(dev.exists_checked("PRE.TXT"), (False, False))
+        self.assertEqual(dev.last_error, wrong)
         self.assertTrue(dev.close())
+        self.assertEqual(dev.exists_checked("PRE.TXT"), (True, True))
 
 
 class TestSeekTell(unittest.TestCase):
@@ -1933,8 +2077,10 @@ class TestSeekTell(unittest.TestCase):
         self.assertTrue(dev.open_read_write("ZS.TXT"))
         self.assertFalse(dev.seek(2))
         self.assertEqual(dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.INVALID)
+        before = _bus.microSDexp.transactions
         self.assertTrue(dev.sync())
         self.assertEqual(dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.INVALID)
+        self.assertEqual(_bus.microSDexp.transactions, before)
         self.assertTrue(dev.close())
 
     def test_read_only_handle_refuses_write(self):
@@ -2465,6 +2611,178 @@ class TestSharedScenarios(unittest.TestCase):
     def test_scenario_unexpected_bus_response(self):
         """unexpected-bus-response: a wrong-answer device is rejected and not adopted."""
         self._run("TestQwiicContract", "test_begin_rejects_decoy")
+
+    def test_scenario_metadata_query_guard(self):
+        """metadata-query-guard: writable stream refuses metadata queries locally."""
+        self._run("TestFileApi", "test_metadata_queries_refused_during_write_session")
+        self._run("TestFileApi", "test_metadata_queries_allowed_on_read_and_after_failed_query")
+
+    def test_scenario_zero_write_sync(self):
+        """zero-write-sync: zero-write sync preserves a latched error and sends nothing."""
+        self._run("TestSeekTell", "test_zero_write_sync_preserves_failed_seek_error")
+
+    def test_scenario_opdone_wrap(self):
+        """opdone-wrap: opDone 255 -> 0 completes; reset-to-0 IDLE still times out."""
+        dev, _bus = make_device()
+        self.assertTrue(dev.begin())
+
+        class _St:
+            def __init__(self, done,
+                         state=qwiic_sd_expansion_py.MICROSDEXP_ST_COMPLETE,
+                         error=0):
+                self.op_done = done
+                self.state = state
+                self.error = error
+                self.result = 0
+
+        frames = iter([_St(255), _St(0)])
+        dev.read_status = lambda: next(frames)
+        self.assertEqual(dev.wait_for_op_complete(255, timeout_ms=50), 0)
+        self.assertEqual(dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.OK)
+        dev.read_status = lambda: _St(0, qwiic_sd_expansion_py.MICROSDEXP_ST_IDLE)
+        self.assertEqual(dev.wait_for_op_complete(0, timeout_ms=2), -1)
+        self.assertEqual(dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.TIMEOUT)
+
+    def test_scenario_queue_full_overflow(self):
+        """queue-full-overflow: STATUS QUEUE/OVERFLOW map and retry keeps data intact."""
+        dev, bus = make_device()
+        self.assertTrue(dev.begin())
+        self.assertTrue(dev.write_file("Q.TXT", b"data"))
+        real_status = dev.read_status
+
+        class _St:
+            def __init__(self, done, error=0):
+                self.op_done = done
+                self.state = qwiic_sd_expansion_py.MICROSDEXP_ST_COMPLETE
+                self.error = error
+                self.result = 0
+
+        for wire, expected in (
+            (qwiic_sd_expansion_py.MICROSDEXP_ERR_QUEUE,
+             qwiic_sd_expansion_py.MicroSDExpError.QUEUE_FULL),
+            (qwiic_sd_expansion_py.MICROSDEXP_ERR_OVERFLOW,
+             qwiic_sd_expansion_py.MicroSDExpError.OVERFLOW),
+        ):
+            frames = iter([_St(10), _St(11, wire)])
+            dev.read_status = lambda frames=frames: next(frames)
+            self.assertEqual(dev.file_size64_checked("Q.TXT"), (False, 0))
+            self.assertEqual(dev.last_error, expected)
+        dev.read_status = real_status
+        self.assertEqual(dev.file_size64_checked("Q.TXT"), (True, 4))
+        self.assertEqual(bus.microSDexp.file_bytes("Q.TXT"), b"data")
+        self.assertTrue(dev.open_read("Q.TXT"))
+        self.assertEqual(dev.read(8), b"data")
+        self.assertTrue(dev.close())
+
+    def test_scenario_interrupted_streaming_write(self):
+        """interrupted-streaming-write: failed second chunk keeps the readable prefix."""
+        dev, bus = make_device()
+        self.assertTrue(dev.begin())
+        self.assertTrue(dev.open_write("IS.TXT"))
+        first = b"FIRST-"
+        self.assertEqual(dev.write(first), len(first))
+        mock = bus.microSDexp
+        mock._state = qwiic_sd_expansion_py.MICROSDEXP_ST_ERROR
+        mock._error = qwiic_sd_expansion_py.MICROSDEXP_ERR_CARD
+        mock.nack_writes = 1
+        self.assertEqual(dev.write(b"SECOND"), 0)
+        self.assertEqual(dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.CARD_ERR)
+        self.assertFalse(dev.file_open)
+        mock._state = qwiic_sd_expansion_py.MICROSDEXP_ST_COMPLETE
+        mock._error = qwiic_sd_expansion_py.MICROSDEXP_ERR_NONE
+        mock.nack_writes = 0
+        self.assertTrue(dev.close())
+        self.assertTrue(dev.open_read("IS.TXT"))
+        self.assertEqual(dev.read(32), first)
+        self.assertTrue(dev.close())
+        self.assertTrue(dev.write_file("IS.TXT", b"retry"))
+        self.assertEqual(mock.file_bytes("IS.TXT"), b"retry")
+        self.assertTrue(dev.open_read("IS.TXT"))
+        self.assertEqual(dev.read(32), b"retry")
+        self.assertTrue(dev.close())
+
+    def test_scenario_read_prefetch_seek(self):
+        """read-prefetch-seek: cursor advances on read and seek back reads exact bytes."""
+        dev, _bus = make_device()
+        self.assertTrue(dev.begin())
+        self.assertTrue(dev.write_file("PREF.TXT", b"0123456789ABCDEF"))
+        self.assertTrue(dev.open_read("PREF.TXT"))
+        self.assertTrue(dev.seek(4))
+        self.assertEqual(dev.tell(), 4)
+        self.assertEqual(dev.read(4), b"4567")
+        self.assertEqual(dev.tell(), 8)
+        self.assertEqual(dev.read(64), b"89ABCDEF")
+        self.assertTrue(dev.seek(2))
+        self.assertEqual(dev.tell(), 2)
+        self.assertEqual(dev.read(4), b"2345")
+        self.assertEqual(dev.tell(), 6)
+        self.assertTrue(dev.close())
+
+    def test_scenario_stale_capability_cache(self):
+        """stale-capability-cache: reboot/malformed refresh clears and valid refresh restores."""
+        dev, bus = make_device()
+        self.assertTrue(dev.begin())
+        base = bus.microSDexp._caps_bytes()
+        self.assertTrue(dev.reboot())
+        self.assertFalse(dev._caps_ok)
+        frame = bytearray(base)
+        frame[4:8] = (0).to_bytes(4, "little")
+        frame[21] = 1  # raw mode, but RAW_READ feature bit absent
+        crc = qwiic_sd_expansion_py._caps_crc16(frame[:30])
+        frame[30] = crc & 0xFF
+        frame[31] = (crc >> 8) & 0xFF
+        bus.microSDexp._caps_bytes = lambda: bytes(frame)
+        self.assertIsNotNone(dev.capabilities())
+        self.assertTrue(dev._caps_ok)
+        before = bus.microSDexp.transactions
+        self.assertIsNone(dev.raw_read_sector(0))
+        self.assertEqual(dev.last_error, qwiic_sd_expansion_py.MicroSDExpError.UNSUPPORTED)
+        self.assertEqual(bus.microSDexp.transactions, before)
+        self.assertTrue(dev.reboot())
+        self.assertFalse(dev._caps_ok)
+        malformed = bytes(frame[:20])
+        bus.microSDexp._caps_bytes = lambda: malformed
+        self.assertIsNone(dev.capabilities())
+        self.assertFalse(dev._caps_ok)
+        good = bytearray(frame)
+        good[4:8] = (qwiic_sd_expansion_py.MICROSDEXP_CAP_RAW_READ
+                     | qwiic_sd_expansion_py.MICROSDEXP_CAP_BLOCK_MODE).to_bytes(4, "little")
+        crc = qwiic_sd_expansion_py._caps_crc16(good[:30])
+        good[30] = crc & 0xFF
+        good[31] = (crc >> 8) & 0xFF
+        bus.microSDexp._caps_bytes = lambda: bytes(good)
+        self.assertIsNotNone(dev.capabilities())
+        self.assertTrue(dev.supports_a(qwiic_sd_expansion_py.MICROSDEXP_CAP_RAW_READ))
+
+    def test_scenario_one_open_file(self):
+        """one-open-file: guarded second open and pending async submit refuse locally."""
+        dev, bus = make_device()
+        self.assertTrue(dev.begin())
+        vfs = qwiic_sd_expansion_py.I2CmicroSDVfs(dev)
+        vfs.mount()
+        holder = vfs.open("/ONE.TXT", "w")
+        before = bus.microSDexp.transactions
+        with self.assertRaises(OSError) as cm:
+            vfs.open("/TWO.TXT", "w")
+        self.assertEqual(cm.exception.args[0], 24)
+        self.assertEqual(bus.microSDexp.transactions, before)
+        holder.close()
+        reopened = vfs.open("/TWO.TXT", "w")
+        reopened.close()
+
+        dev2, bus2 = make_device()
+        self.assertTrue(dev2.begin())
+        bus2.microSDexp.hold_ops = True
+        op = qwiic_sd_expansion_py.AsyncOp()
+        self.assertTrue(dev2.begin_open_write("P1.TXT", op))
+        before = bus2.microSDexp.transactions
+        op2 = qwiic_sd_expansion_py.AsyncOp()
+        self.assertFalse(dev2.begin_open_write("P2.TXT", op2))
+        self.assertEqual(dev2.last_error, qwiic_sd_expansion_py.MicroSDExpError.INVALID)
+        self.assertEqual(bus2.microSDexp.transactions, before)
+        bus2.microSDexp.release_held()
+        self.assertEqual(dev2.poll_op(op), 0)
+        self.assertTrue(dev2.close())
 
 
 if __name__ == "__main__":
