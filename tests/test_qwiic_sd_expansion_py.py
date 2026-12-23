@@ -386,6 +386,47 @@ class TestFileApi(unittest.TestCase):
         self.assertEqual(dev.read(6), b"ABCDEF")
         self.assertTrue(dev.close())
 
+    def test_metadata_queries_refused_after_write_then_read(self):
+        dev, bus = make_device()
+        self.assertTrue(dev.begin())
+        self.assertTrue(dev.write_file("/RW.TXT", b"S" * 16))
+        self.assertTrue(dev.open_read_write("/RW.TXT"))
+        self.assertEqual(dev.write(b"W" * 100), 100)
+        self.assertTrue(dev.seek(0))
+        self.assertEqual(len(dev.read(8)), 8)
+        before = bus.microSDexp.transactions
+        wrong = qwiic_sd_expansion_py.MicroSDExpError.INVALID
+        self.assertIs(dev.exists("/OTHER.BIN"), False)
+        self.assertEqual(dev.last_error, wrong)
+        self.assertEqual(dev.file_size("/OTHER.BIN"), 0)
+        self.assertEqual(dev.last_error, wrong)
+        self.assertEqual(dev.file_size64("/OTHER.BIN"), 0)
+        self.assertEqual(dev.last_error, wrong)
+        self.assertIs(dev.is_directory("/OTHER.BIN"), False)
+        self.assertEqual(dev.last_error, wrong)
+        self.assertEqual(bus.microSDexp.transactions, before)
+        self.assertTrue(dev.close())
+
+    def test_sync_waits_after_write_then_read(self):
+        dev, bus = make_device()
+        self.assertTrue(dev.begin())
+        self.assertTrue(dev.write_file("/RW.TXT", b"S" * 16))
+        self.assertTrue(dev.open_read_write("/RW.TXT"))
+        self.assertEqual(dev.write(b"W" * 100), 100)
+        self.assertTrue(dev.seek(0))
+        self.assertEqual(len(dev.read(8)), 8)
+        seen = []
+        original = dev.wait_for_committed
+        dev.wait_for_committed = lambda target, timeout_ms=5: (
+            seen.append(target), False
+        )[1]
+        try:
+            self.assertFalse(dev.sync())
+        finally:
+            dev.wait_for_committed = original
+        self.assertEqual(seen, [100])
+        self.assertTrue(dev.close())
+
     def test_metadata_queries_allowed_on_read_and_after_failed_query(self):
         dev, bus = make_device()
         self.assertTrue(dev.begin())
@@ -1180,6 +1221,27 @@ class TestFileApi(unittest.TestCase):
         self.assertTrue(dev.append_file("B.BIN", bytes([4, 5])))
         self.assertFalse(dev._file_open)
 
+
+    def test_vfs_stat_refused_during_write_session(self):
+        dev, bus = make_device()
+        self.assertTrue(dev.begin())
+        self.assertTrue(dev.write_file("/OTHER.TXT", b"x"))
+        vfs = qwiic_sd_expansion_py.I2CmicroSDVfs(dev)
+        handle = vfs.open("/W.TXT", "w")
+        self.assertEqual(handle.write(b"AB"), 2)
+        with self.assertRaises(OSError) as caught:
+            vfs.stat("/OTHER.TXT")
+        self.assertEqual(caught.exception.args[0], 5)
+        self.assertIsNone(handle.close())
+        self.assertTrue(dev.open_read_write("/W.TXT"))
+        self.assertEqual(dev.write(b"CD"), 2)
+        self.assertTrue(dev.seek(0))
+        self.assertEqual(len(dev.read(2)), 2)
+        with self.assertRaises(OSError) as caught:
+            vfs.stat("/OTHER.TXT")
+        self.assertEqual(caught.exception.args[0], 5)
+        self.assertTrue(dev.close())
+        self.assertEqual(vfs.stat("/OTHER.TXT")[0], 0x8000)
 
     def test_vfs_facade(self):
         """VFS facade: open r/w/a, single-file guard, stat/statvfs, dirs."""
@@ -2616,6 +2678,11 @@ class TestSharedScenarios(unittest.TestCase):
         """metadata-query-guard: writable stream refuses metadata queries locally."""
         self._run("TestFileApi", "test_metadata_queries_refused_during_write_session")
         self._run("TestFileApi", "test_metadata_queries_allowed_on_read_and_after_failed_query")
+
+    def test_scenario_write_then_read_guard(self):
+        """write-then-read-guard: write-then-read session keeps the query guard and commit wait."""
+        self._run("TestFileApi", "test_metadata_queries_refused_after_write_then_read")
+        self._run("TestFileApi", "test_sync_waits_after_write_then_read")
 
     def test_scenario_zero_write_sync(self):
         """zero-write-sync: zero-write sync preserves a latched error and sends nothing."""

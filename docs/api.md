@@ -66,9 +66,11 @@ handle and zero bytes written in the session, it returns `True` without polling
 and keeps a latched error. While an async operation is pending, `sync()`
 returns `False` with `INVALID` and sends no transaction. In revision 2,
 `exists`, `is_directory`, `file_size` and `file_size64` refuse locally with
-`INVALID` and no I²C traffic while a writable streaming handle is open so they
-cannot replace the commit counter in `STATUS.result`. Read-only and append
-handles may query; queries leave the file cursor and read stream intact.
+`INVALID` and no I²C traffic while a writable streaming handle is open
+(including a read/write handle after a read starts) so they cannot replace the
+commit counter in `STATUS.result`. Read-only handles, append handles, and a
+read/write handle with zero bytes written may query; queries leave the file
+cursor and read stream intact.
 
 ### File positioning and 64-bit sizes (firmware v19.12+)
 
@@ -150,9 +152,13 @@ of at least 512 MiB.
 | `ioctl(1/2/3)` | Mode check/unmount/sync; all other ops raise `ENOTSUP`. |
 | File handle | `read`, `readinto`, `write`, `flush`, `close`, context manager; one open file at a time. |
 
+While a writable streaming handle is open (including a read/write handle after
+a read starts), `stat()` on a path other than `/` raises `EIO` without bus
+traffic; `ilistdir()` and `listdir()` remain available.
+
 Exception mapping: `ENOENT` missing file/no card, `EROFS` read-only mount,
-`EMFILE` second open/busy, `ENOTSUP` rename/mkfs/ioctl, `EIO` driver/bus/sync/
-flush/close failure, `EINVAL` raw mode/invalid mode or path. A failed `flush` or
+`EMFILE` second open/busy, `ENOTSUP` rename/mkfs/ioctl, `EIO` driver/bus/query/
+sync/flush/close failure, `EINVAL` raw mode/invalid mode or path. A failed `flush` or
 `close` raises `EIO`, marks the handle closed and releases the host guard; data
 beyond the committed prefix is not guaranteed, so reopen and verify before
 retrying. See the [shared VFS facade contract](https://github.com/syntax1269/I2C-microSD-Expansion/blob/main/docs/vfs-facade.md).
